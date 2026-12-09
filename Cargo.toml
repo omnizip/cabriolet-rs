@@ -1,0 +1,19 @@
+[workspace]
+members = ["cabriolet"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/omnizip/cabriolet-rs"
+homepage = "https://github.com/omnizip/cabriolet-rs"
+authors = ["Ribose Inc."]
+description = "Rust port of cabriolet — Microsoft CAB (none/MSZIP/LZX/Quantum/LZSS), CHM, HLP, LIT, KWAJ, SZDD, OAB, InstallShield"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.dependencies]
+thiserror = "1"
