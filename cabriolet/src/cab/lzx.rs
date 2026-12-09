@@ -11,7 +11,7 @@
 //! the compressed stream.
 
 use crate::error::{Error, Result};
-use crate::huffman::{DecodeTable, MAX_BITS};
+use crate::huffman::DecodeTable;
 
 const FRAME_SIZE: usize = 32_768;
 const NUM_CHARS: usize = 256;
@@ -134,10 +134,6 @@ impl<'a> MsbBitReader<'a> {
         match self.ensure(num_bits) {
             Ok(()) => {}
             Err(e) => {
-                eprintln!(
-                    "DBG EOF at cursor={} bits_left={} want={num_bits} (read_bits)",
-                    before.0, before.1
-                );
                 return Err(e);
             }
         }
@@ -322,10 +318,8 @@ impl<'a> LzxDecoder<'a> {
             let high = self.br.read_bits(16).unwrap_or(0);
             let low = self.br.read_bits(16).unwrap_or(0);
             self.intel_filesize = (high << 16) | low;
-            eprintln!("DBG intel: flag=1 filesize={}", self.intel_filesize);
         } else {
             self.intel_filesize = 0;
-            eprintln!("DBG intel: flag=0");
         }
         self.header_read = true;
     }
@@ -445,11 +439,6 @@ impl<'a> LzxDecoder<'a> {
         let low = self.br.read_bits(8)?;
         self.block_length = ((high << 8) | low) as usize;
         self.block_remaining = self.block_length;
-        eprintln!("DBG block: type={} len={} (bit pos: byte {} leftover {})", self.block_type, self.block_length, self.br.cursor, self.br.bits_left);
-        eprintln!(
-            "DBG block: type={} len={}",
-            self.block_type, self.block_length
-        );
 
         match self.block_type {
             BLOCKTYPE_ALIGNED => self.read_aligned_block_header(),
@@ -522,7 +511,6 @@ impl<'a> LzxDecoder<'a> {
                 value: PRETREE_MAXSYMBOLS as u32,
             });
         }
-        eprintln!("DBG pretree: {:?}", pretree_lengths);
         let pretree = DecodeTable::build(&pretree_lengths);
 
         let lens: &mut Vec<usize> = match tree {

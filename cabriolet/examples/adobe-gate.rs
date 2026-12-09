@@ -5,11 +5,7 @@ fn main() {
     let ref_dir = "/tmp/cabref";
     let data = std::fs::read(cab_path).expect("read cab");
     let cab = cabriolet::Cabinet::parse(data).expect("parse");
-    eprintln!(
-        "folders={} files={}",
-        cab.folders.len(),
-        cab.files.len()
-    );
+    eprintln!("folders={} files={}", cab.folders.len(), cab.files.len());
 
     let mut matched = 0usize;
     let mut missing = Vec::new();
@@ -18,10 +14,13 @@ fn main() {
 
     for (idx, folder) in cab.folders.iter().enumerate() {
         if folder.method != cabriolet::cab::structures::CompressionMethod::Lzx {
-            errors.push(format!("folder {idx}: non-LZX method {:#x}", folder.type_compress));
+            errors.push(format!(
+                "folder {idx}: non-LZX method {:#x}",
+                folder.type_compress
+            ));
             continue;
         }
-        let window_bits = u32::try_from((folder.type_compress >> 8) & 0x1F).unwrap();
+        let window_bits = ((folder.type_compress >> 8) & 0x1F) as u32;
         let output_length = cab
             .files
             .iter()
@@ -58,15 +57,14 @@ fn main() {
                 ref_path
             } else {
                 // 7z may have truncated names; find by size
-                match std::fs::read_dir(ref_dir)
-                    .map(|entries| {
-                        entries
-                            .flatten()
-                            .find(|e| {
-                                e.metadata().map(|m| m.len()).unwrap_or(0) == content.len() as u64
-                            })
-                            .map(|e| e.path())
-                    }) {
+                match std::fs::read_dir(ref_dir).map(|entries| {
+                    entries
+                        .flatten()
+                        .find(|e| {
+                            e.metadata().map(|m| m.len()).unwrap_or(0) == content.len() as u64
+                        })
+                        .map(|e| e.path())
+                }) {
                     Ok(Some(p)) => p,
                     _ => {
                         missing.push(file.name.clone());
@@ -87,7 +85,11 @@ fn main() {
         }
     }
 
-    println!("matched={matched} missing={} diffs={}", missing.len(), diffs.len());
+    println!(
+        "matched={matched} missing={} diffs={}",
+        missing.len(),
+        diffs.len()
+    );
     for m in missing.iter().take(5) {
         println!("  MISSING {m}");
     }
