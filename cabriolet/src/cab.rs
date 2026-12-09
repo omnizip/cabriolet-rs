@@ -1,5 +1,6 @@
 //! CAB (Microsoft cabinet) parsing and extraction.
 
+pub mod mszip;
 pub mod parser;
 pub mod structures;
 

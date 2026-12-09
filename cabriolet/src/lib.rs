@@ -8,6 +8,7 @@
 pub mod cab;
 pub mod detect;
 pub mod error;
+pub mod huffman;
 
 pub use cab::{Cabinet, File, Folder};
 pub use detect::{detect_bytes, detect_path, Format};

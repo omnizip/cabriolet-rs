@@ -5,15 +5,20 @@
 
 use crate::error::{Error, Result};
 
-/// `MSCF\0\0\0\0`
-pub const SIGNATURE: [u8; 8] = *b"MSCF\x00\x00\x00\x00";
+/// `MSCF` (the Ruby cabriolet header reads a 4-byte signature).
+pub const SIGNATURE: [u8; 4] = *b"MSCF";
 
 /// Size of the fixed CFHEADER (through `cabinet_index`).
-pub const CFHEADER_SIZE: usize = 40;
+pub const CFHEADER_SIZE: usize = 36;
 /// Size of the fixed CFFOLDER (through `type_compress`).
 pub const CFFOLDER_SIZE: usize = 8;
 /// Size of the fixed CFFILE (through `attribs`).
-pub const CFFILE_SIZE: usize = 14;
+pub const CFFILE_SIZE: usize = 16;
+/// Size of the fixed CFDATA (checksum + sizes).
+pub const CFDATA_SIZE: usize = 8;
+
+/// MSZIP sliding window / LZX frame size.
+pub const FRAME_SIZE: usize = 32_768;
 
 pub mod flags {
     /// `CFHEADER.flags`: reserved areas present.
