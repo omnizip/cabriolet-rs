@@ -7,7 +7,7 @@
 
 use crate::error::{Error, Result};
 
-pub const MAX_BITS: usize = 15;
+pub const MAX_BITS: usize = 16;
 
 /// Canonical Huffman decode structure built from code lengths.
 pub struct DecodeTable {

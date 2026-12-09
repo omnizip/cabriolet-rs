@@ -198,14 +198,18 @@ impl<'a> MsbBitReader<'a> {
 /// Whether a canonical code-length set is complete (Kraft sum == 1).
 /// The Ruby builds raise when the main/length/pretree tables are not
 /// complete; the aligned tree may be incomplete.
-fn is_complete(lengths: &[usize], num_symbols: usize, max_len: usize) -> bool {
+fn is_complete(lengths: &[usize], num_symbols: usize) -> bool {
+    // Kraft sum in 17-bit space: LZX code lengths can reach 16 (one past
+    // deflate's 15-bit limit), which the Ruby two-level table supports
+    // via its 32-bit buffer.
+    let kraft_bits = 16usize;
     let mut total = 0usize;
     for &len in lengths.iter().take(num_symbols) {
-        if len > 0 && len <= max_len {
-            total += 1usize << (max_len - len);
+        if len > 0 && len <= kraft_bits {
+            total += 1usize << (kraft_bits - len);
         }
     }
-    total == 1usize << max_len
+    total == 1usize << kraft_bits
 }
 
 /// Which code-length array a read_lengths call targets.
@@ -318,8 +322,10 @@ impl<'a> LzxDecoder<'a> {
             let high = self.br.read_bits(16).unwrap_or(0);
             let low = self.br.read_bits(16).unwrap_or(0);
             self.intel_filesize = (high << 16) | low;
+            eprintln!("DBG intel: flag=1 filesize={}", self.intel_filesize);
         } else {
             self.intel_filesize = 0;
+            eprintln!("DBG intel: flag=0");
         }
         self.header_read = true;
     }
@@ -439,6 +445,7 @@ impl<'a> LzxDecoder<'a> {
         let low = self.br.read_bits(8)?;
         self.block_length = ((high << 8) | low) as usize;
         self.block_remaining = self.block_length;
+        eprintln!("DBG block: type={} len={} (bit pos: byte {} leftover {})", self.block_type, self.block_length, self.br.cursor, self.br.bits_left);
         eprintln!(
             "DBG block: type={} len={}",
             self.block_type, self.block_length
@@ -473,7 +480,7 @@ impl<'a> LzxDecoder<'a> {
         self.read_lengths(Tree::Main, 0, 256)?;
         self.read_lengths(Tree::Main, 256, self.maintree_maxsymbols)?;
 
-        if !is_complete(&self.maintree_lengths, self.maintree_maxsymbols, MAX_BITS) {
+        if !is_complete(&self.maintree_lengths, self.maintree_maxsymbols) {
             return Err(Error::InvalidField {
                 field: "incomplete LZX main tree",
                 value: self.maintree_maxsymbols as u32,
@@ -492,7 +499,7 @@ impl<'a> LzxDecoder<'a> {
         // are then limited to the 7 primary length codes. An incomplete
         // (but non-empty) length tree is invalid.
         self.length_empty = self.length_lengths.iter().all(|&l| l == 0);
-        if !self.length_empty && !is_complete(&self.length_lengths, LENGTH_MAXSYMBOLS, MAX_BITS) {
+        if !self.length_empty && !is_complete(&self.length_lengths, LENGTH_MAXSYMBOLS) {
             return Err(Error::InvalidField {
                 field: "incomplete LZX length tree",
                 value: LENGTH_MAXSYMBOLS as u32,
@@ -509,12 +516,13 @@ impl<'a> LzxDecoder<'a> {
         for len in pretree_lengths.iter_mut() {
             *len = self.br.read_bits(4)? as usize;
         }
-        if !is_complete(&pretree_lengths, PRETREE_MAXSYMBOLS, 6) {
+        if !is_complete(&pretree_lengths, PRETREE_MAXSYMBOLS) {
             return Err(Error::InvalidField {
                 field: "incomplete LZX pretree",
                 value: PRETREE_MAXSYMBOLS as u32,
             });
         }
+        eprintln!("DBG pretree: {:?}", pretree_lengths);
         let pretree = DecodeTable::build(&pretree_lengths);
 
         let lens: &mut Vec<usize> = match tree {
