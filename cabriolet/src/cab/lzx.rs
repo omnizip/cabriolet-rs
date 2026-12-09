@@ -130,7 +130,6 @@ impl<'a> MsbBitReader<'a> {
         if num_bits == 0 {
             return Ok(0);
         }
-        let before = (self.cursor, self.bits_left);
         match self.ensure(num_bits) {
             Ok(()) => {}
             Err(e) => {
