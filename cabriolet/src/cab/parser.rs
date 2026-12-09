@@ -217,11 +217,29 @@ impl Cabinet {
                 let refs: Vec<&[u8]> = payloads.iter().map(|p| p.as_slice()).collect();
                 super::mszip::decode_folder(&refs)
             }
-            CompressionMethod::Quantum | CompressionMethod::Lzx => Err(Error::UnsupportedMethod {
-                method: match folder.method {
-                    CompressionMethod::Quantum => "Quantum",
-                    _ => "LZX",
-                },
+            CompressionMethod::Lzx => {
+                // Ruby extractor: window_bits = folder.compression_level
+                // ((comp_type >> 8) & 0x1F); output_length = max file end.
+                let window_bits = u32::from((folder.type_compress >> 8) & 0x1F);
+                let output_length = self
+                    .files
+                    .iter()
+                    .filter(|f| usize::from(f.folder_index) == folder_index)
+                    .map(|f| f.folder_offset as usize + f.size as usize)
+                    .max()
+                    .unwrap_or(0);
+                let concatenated = payloads.concat();
+                let mut decoder = super::lzx::LzxDecoder::new(
+                    &concatenated,
+                    window_bits,
+                    0,
+                    output_length,
+                    false,
+                )?;
+                decoder.decode_folder()
+            }
+            CompressionMethod::Quantum => Err(Error::UnsupportedMethod {
+                method: "Quantum",
                 code: folder.type_compress & 0x000F,
             }),
         }
