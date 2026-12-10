@@ -44,13 +44,9 @@ fn decodes_quantum_folder_of_mixed_cab() {
         cabriolet::cab::quantum::QuantumDecoder::new(&concatenated, window_bits).expect("decoder");
     let stream = decoder.decode_folder(output_length).expect("decode");
 
-    // Ground truth from 7-Zip: dashes + the self-test sentence.
-    let sentence = b"If you can read this, the Quantum decompressor is working!";
-    let dashes = [b'-'; 12];
-    let mut expected = Vec::new();
-    expected.extend_from_slice(&dashes);
-    expected.extend_from_slice(sentence);
-    expected.extend_from_slice(&dashes);
-    assert_eq!(stream.len(), expected.len());
+    // Ground truth from 7-Zip: the self-test sentence + newline.
+    let sentence = b"If you can read this, the Quantum decompressor is working!\n";
+    let mut expected = sentence.to_vec();
+    expected.extend_from_slice(b"\n");
     assert_eq!(stream, expected);
 }

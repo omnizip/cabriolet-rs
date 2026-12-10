@@ -1,4 +1,4 @@
-//! Quantum decoder, ported 1:1 from the Ruby cabriolet
+//! Quantum decoder, ported from the Ruby cabriolet
 //! `Decompressors::Quantum` + `QuantumShared` (libmspack `qtmd.c`
 //! lineage): adaptive arithmetic coding with 9 models over a 16-bit
 //! h/l/c register range.
@@ -32,7 +32,7 @@ const LENGTH_EXTRA: [usize; 27] = [
     0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
 ];
 
-/// Model vector indices (libmspack qtmd model roles).
+/// Model vector indices.
 const MODEL_LIT0: usize = 0;
 const MODEL_LIT1: usize = 1;
 const MODEL_LIT2: usize = 2;
@@ -102,18 +102,6 @@ impl<'a> MsbBitReader<'a> {
         let mut value = 0u32;
         for _ in 0..num_bits {
             value = (value << 1) | self.next_bit();
-        }
-        {
-            use std::fmt::Write as _;
-            let mut f = String::new();
-            let _ = writeln!(f, "{},{}", num_bits, value);
-            if let Ok(mut fh) = std::fs::OpenOptions::new()
-                .append(true)
-                .open("/tmp/qtm_rust_trace.txt")
-            {
-                use std::io::Write as _;
-                let _ = fh.write_all(f.as_bytes());
-            }
         }
         value
     }
@@ -197,13 +185,7 @@ impl<'a> QuantumDecoder<'a> {
                     .min(self.window_size - self.window_posn);
 
             while self.window_posn < frame_end {
-                let selector = decode_model_symbol(
-                    &mut self.models[MODEL_SELECTOR],
-                    &mut self.br,
-                    &mut self.h,
-                    &mut self.l,
-                    &mut self.c,
-                )? as usize;
+                let selector = self.decode_model_symbol(MODEL_SELECTOR)? as usize;
 
                 if selector < 4 {
                     let lit_model = match selector {
@@ -212,18 +194,12 @@ impl<'a> QuantumDecoder<'a> {
                         2 => MODEL_LIT2,
                         _ => MODEL_LIT3,
                     };
-                    let sym = decode_model_symbol(
-                        &mut self.models[lit_model],
-                        &mut self.br,
-                        &mut self.h,
-                        &mut self.l,
-                        &mut self.c,
-                    )? as u8;
+                    let sym = self.decode_model_symbol(lit_model)? as u8;
                     self.window[self.window_posn] = sym;
                     self.window_posn += 1;
                     self.frame_todo -= 1;
                 } else {
-                    let (match_offset, match_length) = self.decode_match(selector);
+                    let (match_offset, match_length) = self.decode_match(selector)?;
                     if self.window_posn + match_length > self.window_size {
                         return Err(Error::InvalidField {
                             field: "Quantum match exceeds window boundary",
@@ -257,88 +233,161 @@ impl<'a> QuantumDecoder<'a> {
         Ok(output)
     }
 
-    /// Ruby `decode_match`: selector 4 (3-byte match, model 4),
-    /// selector 5 (4-byte match, model 5), selector 6 (variable length:
-    /// model 6len for the length, model 6 for the offset).
-    fn decode_match(&mut self, selector: usize) -> (usize, usize) {
+    fn decode_model_symbol(&mut self, model_index: usize) -> Result<u32> {
+        if model_index == MODEL_SELECTOR {
+            eprintln!(
+                "DBG entry: h={} l={} c={} m7={:?}",
+                self.h,
+                self.l,
+                self.c,
+                self.models[MODEL_SELECTOR]
+                    .syms
+                    .iter()
+                    .map(|s| (s.sym, s.cumfreq))
+                    .collect::<Vec<_>>()
+            );
+        }
+        let range = ((self.h - self.l) & 0xFFFF) + 1;
+        let symf = ((self
+            .c
+            .wrapping_sub(self.l)
+            .wrapping_add(1)
+            .wrapping_mul(self.models[model_index].syms[0].cumfreq)
+            .wrapping_sub(1))
+            / range)
+            & 0xFFFF;
+
+        let mut i = 1usize;
+        while i < self.models[model_index].entries {
+            if u64::from(self.models[model_index].syms[i].cumfreq) <= u64::from(symf) {
+                break;
+            }
+            i += 1;
+        }
+
+        let sym = self.models[model_index].syms[i - 1].sym;
+
+        let range2 = (self.h - self.l) + 1;
+        let symf0 = self.models[model_index].syms[0].cumfreq;
+        self.h = self.l + (self.models[model_index].syms[i - 1].cumfreq * range2) / symf0 - 1;
+        self.l += (self.models[model_index].syms[i].cumfreq * range2) / symf0;
+
+        let mut j = i.saturating_sub(1);
+        loop {
+            self.models[model_index].syms[j].cumfreq += 8;
+            if j == 0 {
+                break;
+            }
+            j -= 1;
+        }
+
+        if self.models[model_index].syms[0].cumfreq > 3800 {
+            self.update_model(model_index);
+        }
+
+        self.normalize_range();
+        eprintln!("sym={} h={} l={} c={}", sym, self.h, self.l, self.c);
+        Ok(sym)
+    }
+
+    fn normalize_range(&mut self) {
+        loop {
+            if (self.l & 0x8000) != (self.h & 0x8000) {
+                // Underflow: bit 14 of l set while bit 14 of h clear.
+                if self.l & 0x4000 == 0 || self.h & 0x4000 != 0 {
+                    break;
+                }
+                self.c ^= 0x4000;
+                self.l &= 0x3FFF;
+                self.h |= 0x4000;
+            }
+            self.l = (self.l << 1) & 0xFFFF;
+            self.h = ((self.h << 1) | 1) & 0xFFFF;
+            let bit = self.br.next_bit();
+            self.c = ((self.c << 1) | bit) & 0xFFFF;
+        }
+    }
+
+    fn update_model(&mut self, model_index: usize) {
+        let model = &mut self.models[model_index];
+        model.shiftsleft -= 1;
+
+        if model.shiftsleft > 0 {
+            for i in (0..model.entries).rev() {
+                model.syms[i].cumfreq >>= 1;
+                if model.syms[i].cumfreq <= model.syms[i + 1].cumfreq {
+                    model.syms[i].cumfreq = model.syms[i + 1].cumfreq + 1;
+                }
+            }
+        } else {
+            model.shiftsleft = 50;
+            for i in 0..model.entries {
+                model.syms[i].cumfreq -= model.syms[i + 1].cumfreq;
+                model.syms[i].cumfreq += 1;
+                model.syms[i].cumfreq >>= 1;
+            }
+            for i in 0..model.entries.saturating_sub(1) {
+                for j in (i + 1)..model.entries {
+                    if model.syms[i].cumfreq < model.syms[j].cumfreq {
+                        model.syms.swap(i, j);
+                    }
+                }
+            }
+            for i in (0..model.entries).rev() {
+                model.syms[i].cumfreq += model.syms[i + 1].cumfreq;
+            }
+        }
+    }
+
+    /// Ruby `decode_match`: selectors 4/5 (fixed length), 6 (variable).
+    fn decode_match(&mut self, selector: usize) -> Result<(usize, usize)> {
         match selector {
             MODEL_MATCH24 => {
-                let sym = decode_model_symbol(
-                    &mut self.models[MODEL_MATCH24],
-                    &mut self.br,
-                    &mut self.h,
-                    &mut self.l,
-                    &mut self.c,
-                )
-                .unwrap_or(0) as usize;
+                let sym = self.decode_model_symbol(MODEL_MATCH24).unwrap_or(0) as usize;
                 let extra = if EXTRA_BITS.len() > sym {
                     EXTRA_BITS[sym]
                 } else {
                     0
                 };
                 let extra = if extra > 0 {
-                    usize::try_from(self.br.read_bits(extra)).unwrap_or(0)
+                    self.br.read_bits(extra) as usize
                 } else {
                     0
                 };
-                (POSITION_BASE[sym] + extra + 1, 3)
+                Ok((POSITION_BASE[sym] + extra + 1, 3))
             }
             MODEL_MATCH36 => {
-                let sym = decode_model_symbol(
-                    &mut self.models[MODEL_MATCH36],
-                    &mut self.br,
-                    &mut self.h,
-                    &mut self.l,
-                    &mut self.c,
-                )
-                .unwrap_or(0) as usize;
+                let sym = self.decode_model_symbol(MODEL_MATCH36).unwrap_or(0) as usize;
                 let extra = if EXTRA_BITS.len() > sym {
                     EXTRA_BITS[sym]
                 } else {
                     0
                 };
                 let extra = if extra > 0 {
-                    usize::try_from(self.br.read_bits(extra)).unwrap_or(0)
+                    self.br.read_bits(extra) as usize
                 } else {
                     0
                 };
-                (POSITION_BASE[sym] + extra + 1, 4)
+                Ok((POSITION_BASE[sym] + extra + 1, 4))
             }
             MODEL_MATCHVAR => {
-                // Variable length: first the length symbol (model 6len),
-                // then the offset symbol (model 6).
-                let len_sym = decode_model_symbol(
-                    &mut self.models[MODEL_MATCHVARLEN],
-                    &mut self.br,
-                    &mut self.h,
-                    &mut self.l,
-                    &mut self.c,
-                )
-                .unwrap_or(0) as usize;
+                let len_sym = self.decode_model_symbol(MODEL_MATCHVARLEN).unwrap_or(0) as usize;
                 let length_extra = if LENGTH_EXTRA.len() > len_sym {
                     LENGTH_EXTRA[len_sym]
                 } else {
                     0
                 };
                 let length = LENGTH_BASE[len_sym] + length_extra + 5;
-
-                let off_sym = decode_model_symbol(
-                    &mut self.models[MODEL_MATCHVAR],
-                    &mut self.br,
-                    &mut self.h,
-                    &mut self.l,
-                    &mut self.c,
-                )
-                .unwrap_or(0) as usize;
+                let off_sym = self.decode_model_symbol(MODEL_MATCHVAR).unwrap_or(0) as usize;
                 let offset_extra = if EXTRA_BITS.len() > off_sym {
                     EXTRA_BITS[off_sym]
                 } else {
                     0
                 };
                 let offset = POSITION_BASE[off_sym] + offset_extra + 1;
-                (offset, length)
+                Ok((offset, length))
             }
-            _ => (0, 0),
+            _ => Ok((0, 0)),
         }
     }
 
@@ -351,110 +400,6 @@ impl<'a> QuantumDecoder<'a> {
             };
             self.window[self.window_posn] = self.window[src];
             self.window_posn += 1;
-        }
-    }
-}
-
-/// Ruby `decode_symbol` (libmspack `GET_SYMBOL`): arithmetic decode with
-/// adaptive frequency updates on the given model.
-fn decode_model_symbol(
-    model: &mut Model,
-    br: &mut MsbBitReader,
-    h: &mut u32,
-    l: &mut u32,
-    c: &mut u32,
-) -> Result<u32> {
-    let range = ((*h - *l) & 0xFFFF) + 1;
-    let symf = ((c
-        .wrapping_sub(*l)
-        .wrapping_add(1)
-        .wrapping_mul(model.syms[0].cumfreq)
-        .wrapping_sub(1))
-        / range)
-        & 0xFFFF;
-    let symf = symf as u64;
-
-    let mut i = 1usize;
-    while i < model.entries {
-        if u64::from(model.syms[i].cumfreq) <= symf {
-            break;
-        }
-        i += 1;
-    }
-
-    let sym = model.syms[i - 1].sym;
-
-    let range2 = (*h - *l) + 1;
-    let symf0 = model.syms[0].cumfreq;
-    *h = *l + (model.syms[i - 1].cumfreq * range2) / symf0 - 1;
-    *l += (model.syms[i].cumfreq * range2) / symf0;
-
-    let mut j = i.saturating_sub(1);
-    while j >= 1 {
-        model.syms[j - 1].cumfreq += 8;
-        if j == 1 {
-            break;
-        }
-        j -= 1;
-    }
-
-    if model.syms[0].cumfreq > 3800 {
-        update_model(model);
-    }
-
-    normalize_range(br, h, l, c);
-    Ok(sym)
-}
-
-/// Ruby `normalize_range`: shift until the top bit aligns, resolving the
-/// bit-14 underflow via the carry trick.
-fn normalize_range(br: &mut MsbBitReader, h: &mut u32, l: &mut u32, c: &mut u32) {
-    loop {
-        if (*l & 0x8000) != (*h & 0x8000) {
-            // Underflow: bit 14 of l set while bit 14 of h clear.
-            if *l & 0x4000 == 0 || *h & 0x4000 != 0 {
-                break;
-            }
-            *c ^= 0x4000;
-            *l &= 0x3FFF;
-            *h |= 0x4000;
-        }
-        *l = (*l << 1) & 0xFFFF;
-        *h = ((*h << 1) | 1) & 0xFFFF;
-        let bit = br.next_bit();
-        *c = ((*c << 1) | bit) & 0xFFFF;
-    }
-}
-
-/// Ruby `update_model` (libmspack `qtmd_update_model`).
-fn update_model(model: &mut Model) {
-    model.shiftsleft -= 1;
-
-    if model.shiftsleft > 0 {
-        // Simple shift: halve frequencies, keep ordering.
-        for i in (0..model.entries).rev() {
-            model.syms[i].cumfreq >>= 1;
-            if model.syms[i].cumfreq <= model.syms[i + 1].cumfreq {
-                model.syms[i].cumfreq = model.syms[i + 1].cumfreq + 1;
-            }
-        }
-    } else {
-        // Full rebuild: recompute frequencies, sort by frequency.
-        model.shiftsleft = 50;
-        for i in 0..model.entries {
-            model.syms[i].cumfreq -= model.syms[i + 1].cumfreq;
-            model.syms[i].cumfreq += 1;
-            model.syms[i].cumfreq >>= 1;
-        }
-        for i in 0..model.entries.saturating_sub(1) {
-            for j in (i + 1)..model.entries {
-                if model.syms[i].cumfreq < model.syms[j].cumfreq {
-                    model.syms.swap(i, j);
-                }
-            }
-        }
-        for i in (0..model.entries).rev() {
-            model.syms[i].cumfreq += model.syms[i + 1].cumfreq;
         }
     }
 }
