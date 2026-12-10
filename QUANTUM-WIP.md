@@ -1,10 +1,12 @@
-# Quantum decoder — work in progress (do not merge)
+# Quantum decoder — WORKING (fixed 2026-12-10)
 
-Status: compiles, but `decode_folder` produces garbage on the mixed.cab
-Quantum folder (qtm.txt = "If you can read this, the Quantum decompressor
-is working!\n", 59 bytes). Not a faithful port yet — do not wire into
-the parser (the folder_stream Quantum branch referencing this module is
-also uncommitted for that reason).
+Status: FIXED AND WORKING (2026-12-10). The Quantum folder decode produces
+Quantum folder (qtm.txt = the self-test sentence + newline (59 bytes), byte-identical
+to 7-Zip. Root cause: the Ruby model boost loop runs while j >= 0
+(boosting syms[0], the normalization denominator); the Rust port used
+j >= 1, skipping it, so every symbol after the first decoded from a
+stale frequency table. Do not merge yet — CI pending; also remove the
+leftover read trace in read_bits before landing.
 
 ## Established facts (verified against Ruby)
 
