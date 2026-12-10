@@ -3,8 +3,6 @@
 //! Wire format per the Microsoft Cabinet Format specification; field
 //! names follow the spec / libmspack naming.
 
-use crate::error::{Error, Result};
-
 /// `MSCF` (the Ruby cabriolet header reads a 4-byte signature).
 pub const SIGNATURE: [u8; 4] = *b"MSCF";
 
@@ -44,27 +42,28 @@ pub mod attribs {
     pub const UTF8_NAME: u16 = 0x0080;
 }
 
-/// Compression method stored in the low 3 bits of `CFFOLDER.type_compress`.
+/// Compression method stored in the low bits of `CFFOLDER.type_compress`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CompressionMethod {
     None,
     MsZip,
     Quantum,
     Lzx,
+    /// Unrecognized method code: the Ruby parser lists cabinets without
+    /// validating the method and fails only on extraction.
+    Unknown(u16),
 }
 
 impl CompressionMethod {
-    /// Decode the method from `type_compress`.
-    pub fn from_type_compress(type_compress: u16) -> Result<Self> {
+    /// Decode the method from `type_compress`; unknown codes never fail
+    /// at parse time (mirroring the Ruby parser).
+    pub fn from_type_compress(type_compress: u16) -> Self {
         match type_compress & 0x000F {
-            0 => Ok(Self::None),
-            1 => Ok(Self::MsZip),
-            2 => Ok(Self::Quantum),
-            3 => Ok(Self::Lzx),
-            code => Err(Error::UnsupportedMethod {
-                method: "unknown",
-                code,
-            }),
+            0 => Self::None,
+            1 => Self::MsZip,
+            2 => Self::Quantum,
+            3 => Self::Lzx,
+            code => Self::Unknown(code),
         }
     }
 

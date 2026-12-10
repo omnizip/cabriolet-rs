@@ -70,9 +70,16 @@ impl Cabinet {
         let mut folder_resv: u16 = 0;
         let mut data_resv: u16 = 0;
         if header_flags & structures::flags::RESERVE_PRESENT != 0 {
+            if offset + 4 > data.len() {
+                return Err(Error::UnexpectedEof {
+                    what: "CFHEADER reserve block",
+                });
+            }
             let header_resv = u16le(offset)? as usize;
-            folder_resv = u16le(offset + 2)?;
-            data_resv = u16le(offset + 4)?;
+            // Ruby reads the folder/data reserves as single bytes (the
+            // spec's u16 data-reserve is truncated to one byte there).
+            folder_resv = u16::from(data[offset + 2]);
+            data_resv = u16::from(data[offset + 3]);
             offset += 4 + header_resv;
         }
 
@@ -103,7 +110,7 @@ impl Cabinet {
                 data_start,
                 data_blocks,
                 type_compress,
-                method: CompressionMethod::from_type_compress(type_compress)?,
+                method: CompressionMethod::from_type_compress(type_compress),
                 level: CompressionMethod::level_from_type_compress(type_compress),
             });
             folder_record += structures::CFFOLDER_SIZE + usize::from(folder_resv);
@@ -211,6 +218,14 @@ impl Cabinet {
         })?;
 
         let payloads = self.folder_blocks(folder_index)?;
+        let window_bits = u32::from((folder.type_compress >> 8) & 0x1F);
+        let output_length = self
+            .files
+            .iter()
+            .filter(|f| usize::from(f.folder_index) == folder_index)
+            .map(|f| f.folder_offset as usize + f.size as usize)
+            .max()
+            .unwrap_or(0);
         match folder.method {
             CompressionMethod::None => Ok(payloads.into_iter().flatten().collect()),
             CompressionMethod::MsZip => {
@@ -218,16 +233,6 @@ impl Cabinet {
                 super::mszip::decode_folder(&refs)
             }
             CompressionMethod::Lzx => {
-                // Ruby extractor: window_bits = folder.compression_level
-                // ((comp_type >> 8) & 0x1F); output_length = max file end.
-                let window_bits = u32::from((folder.type_compress >> 8) & 0x1F);
-                let output_length = self
-                    .files
-                    .iter()
-                    .filter(|f| usize::from(f.folder_index) == folder_index)
-                    .map(|f| f.folder_offset as usize + f.size as usize)
-                    .max()
-                    .unwrap_or(0);
                 let concatenated = payloads.concat();
                 let mut decoder = super::lzx::LzxDecoder::new(
                     &concatenated,
@@ -238,9 +243,14 @@ impl Cabinet {
                 )?;
                 decoder.decode_folder()
             }
-            CompressionMethod::Quantum => Err(Error::UnsupportedMethod {
-                method: "Quantum",
-                code: folder.type_compress & 0x000F,
+            CompressionMethod::Quantum => {
+                let concatenated = payloads.concat();
+                let mut decoder = super::quantum::QuantumDecoder::new(&concatenated, window_bits)?;
+                decoder.decode_folder(output_length)
+            }
+            CompressionMethod::Unknown(code) => Err(Error::UnsupportedMethod {
+                method: "unknown",
+                code,
             }),
         }
     }
