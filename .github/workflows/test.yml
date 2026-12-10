@@ -28,14 +28,10 @@ jobs:
         env:
           CABRIOLET_TESTSUITE_DIR: ${{ github.workspace }}/../cabriolet-testsuite
       - name: Ruby smoke (magnus extension)
-        env:
-          RUSTFLAGS: -C link-arg=-undefined -C link-arg=dynamic_lookup
         run: |
           cargo build -p cabriolet-ruby
           ruby scripts/ruby-smoke.rb fixtures/simple_none.cab
       - name: Python smoke (PyO3 extension)
-        env:
-          RUSTFLAGS: -C link-arg=-undefined -C link-arg=dynamic_lookup
         run: |
           cargo build -p cabriolet-py --features extension-module
           python3 scripts/python-smoke.py fixtures/simple_none.cab

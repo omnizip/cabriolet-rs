@@ -3,3 +3,4 @@ Cargo.lock.bak
 *.rs.bk
 scripts/cabriolet_ruby.*
 scripts/cabriolet_py.*
+/.cargo/
