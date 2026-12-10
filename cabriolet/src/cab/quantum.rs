@@ -106,7 +106,7 @@ impl<'a> MsbBitReader<'a> {
         {
             use std::fmt::Write as _;
             let mut f = String::new();
-            let _ = write!(f, "{},{}\n", num_bits, value);
+            let _ = writeln!(f, "{},{}", num_bits, value);
             if let Ok(mut fh) = std::fs::OpenOptions::new()
                 .append(true)
                 .open("/tmp/qtm_rust_trace.txt")
