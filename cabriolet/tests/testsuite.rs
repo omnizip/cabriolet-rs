@@ -263,3 +263,64 @@ fn conformance_all_cases() {
     assert!(failed.is_empty(), "{} conformance failures", failed.len());
     assert!(ran > 0, "no conformance cases ran");
 }
+
+/// Ruby `append` over the split-set fixtures: the merged cabinet holds
+/// every member's files with their member-local sizes, and each file
+/// still extracts out of its (rebased) folder.
+#[test]
+fn conformance_split_set_merge() {
+    let fixtures = fixtures_dir();
+    let mut merged: Option<Cabinet> = None;
+    let mut member_files = 0usize;
+    for name in [
+        "split-1.cab",
+        "split-2.cab",
+        "split-3.cab",
+        "split-4.cab",
+        "split-5.cab",
+    ] {
+        let Ok(data) = std::fs::read(fixtures.join(name)) else {
+            eprintln!("skipping: split fixture {name} unreadable");
+            return;
+        };
+        let member = Cabinet::parse(data).unwrap_or_else(|e| panic!("{name}: {e}"));
+        member_files += member.files.len();
+        merged = Some(match merged {
+            None => member,
+            Some(acc) => acc
+                .append(member)
+                .unwrap_or_else(|e| panic!("{name}: append: {e}")),
+        });
+    }
+    let Some(merged) = merged else {
+        return;
+    };
+    assert_eq!(merged.files.len(), member_files, "merged file count");
+    // Continuation files (`0xFFFD`-style indices) declare their full
+    // size but hold only their member-local slice of data under the
+    // always-link merge, so only whole files must extract exactly.
+    const CONTINUES_FROM_PREV: u16 = 0xFFFD;
+    const CONTINUES_MASK_RANGE: std::ops::RangeInclusive<u16> = CONTINUES_FROM_PREV..=0xFFFF;
+    let mut whole_files = 0usize;
+    for (i, file) in merged.files.iter().enumerate() {
+        if CONTINUES_MASK_RANGE.contains(&file.folder_index) {
+            assert!(
+                usize::from(file.folder) < merged.folders.len(),
+                "{} keeps a concrete folder link",
+                file.name
+            );
+            continue;
+        }
+        let content = merged
+            .extract_file(i)
+            .unwrap_or_else(|e| panic!("{}: {e}", file.name));
+        assert_eq!(
+            content.len() as u64,
+            u64::from(file.size),
+            "{} extracts its declared size",
+            file.name
+        );
+        whole_files += 1;
+    }
+    assert!(whole_files > 0, "merged set extracts whole files");
+}

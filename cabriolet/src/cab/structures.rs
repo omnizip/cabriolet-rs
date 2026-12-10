@@ -95,10 +95,13 @@ pub struct File {
     pub size: u32,
     /// Byte offset of the file inside its folder's decompressed stream.
     pub folder_offset: u32,
-    /// Index of the folder holding this file's data (`0xFFFD`-style
-    /// continuation markers are reported as-is; multi-cabinet sets are a
-    /// later milestone).
+    /// Raw `CFFILE.folder_index`, including `0xFFFD`-style continuation
+    /// markers.
     pub folder_index: u16,
+    /// Folder holding this file's data as a concrete index (Ruby
+    /// `link_file_to_folder` resolves continuation markers to the
+    /// first/last folder at parse time).
+    pub folder: u16,
     /// DOS date field (packed).
     pub date: u16,
     /// DOS time field (packed).

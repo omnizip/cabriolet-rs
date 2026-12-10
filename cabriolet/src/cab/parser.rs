@@ -14,6 +14,8 @@ use crate::error::{Error, Result};
 /// A parsed cabinet: header fields, folders, and file records.
 #[derive(Debug, Clone)]
 pub struct Cabinet {
+    /// `cbCabinet`: total size of this cabinet in bytes.
+    pub cabinet_size: u32,
     /// `setID`: identifier shared across a multi-cabinet set.
     pub set_id: u16,
     /// `cabinetIndex`: index within the set.
@@ -60,11 +62,26 @@ impl Cabinet {
                 })
         };
 
+        let cabinet_size = u32le(8)?;
         let folders_count = u16le(26)? as usize;
         let files_count = u16le(28)? as usize;
         let header_flags = u16le(30)?;
         let set_id = u16le(32)?;
         let cabinet_index = u16le(34)?;
+
+        // Ruby validate_header.
+        if folders_count == 0 {
+            return Err(Error::InvalidField {
+                field: "CFHEADER folder count",
+                value: 0,
+            });
+        }
+        if files_count == 0 {
+            return Err(Error::InvalidField {
+                field: "CFHEADER file count",
+                value: 0,
+            });
+        }
 
         let mut offset = structures::CFHEADER_SIZE;
         let mut folder_resv: u16 = 0;
@@ -144,10 +161,12 @@ impl Cabinet {
                     })?;
             let name =
                 String::from_utf8_lossy(&data[name_start..name_start + name_len]).into_owned();
+            let folder = Self::resolve_folder_index(folder_index, folders.len())?;
             files.push(File {
                 size,
                 folder_offset,
                 folder_index,
+                folder,
                 date,
                 time,
                 attributes,
@@ -157,6 +176,7 @@ impl Cabinet {
         }
 
         Ok(Self {
+            cabinet_size,
             set_id,
             cabinet_index,
             folders,
@@ -164,6 +184,24 @@ impl Cabinet {
             data_resv,
             data,
         })
+    }
+
+    /// Ruby `link_file_to_folder`: continuation markers resolve to the
+    /// first (`0xFFFD`) or last (`0xFFFE`/`0xFFFF`) folder; anything
+    /// else must be a real folder index.
+    fn resolve_folder_index(index: u16, folder_count: usize) -> Result<u16> {
+        const CONTINUED_FROM_PREV: u16 = 0xFFFD;
+        const CONTINUED_TO_NEXT: u16 = 0xFFFE;
+        const CONTINUED_PREV_AND_NEXT: u16 = 0xFFFF;
+        match index {
+            CONTINUED_FROM_PREV => Ok(0),
+            CONTINUED_TO_NEXT | CONTINUED_PREV_AND_NEXT => Ok((folder_count - 1) as u16),
+            _ if usize::from(index) < folder_count => Ok(index),
+            _ => Err(Error::InvalidField {
+                field: "CFFILE folder_index",
+                value: u32::from(index),
+            }),
+        }
     }
 
     fn u16le_at(data: &[u8], off: usize) -> Result<u16> {
@@ -285,7 +323,7 @@ impl Cabinet {
             index,
             count: self.files.len(),
         })?;
-        let stream = self.folder_stream(file.folder_index as usize)?;
+        let stream = self.folder_stream(file.folder as usize)?;
         let start = file.folder_offset as usize;
         let end = start
             .checked_add(file.size as usize)
@@ -299,5 +337,78 @@ impl Cabinet {
             .ok_or(Error::UnexpectedEof {
                 what: "file data inside folder stream",
             })
+    }
+
+    /// Ruby `append`: link `next` onto the end of this cabinet.
+    ///
+    /// Ruby never populates the folder merge markers, so the merge is a
+    /// concatenation: folders and files of `next` follow this cabinet's,
+    /// with `next`'s folder data rebased into this cabinet's buffer and
+    /// file folder links rebased past this cabinet's folders (Ruby links
+    /// folder objects, which move-semantics gives us for free; circular
+    /// and self merges cannot be expressed with owned values).
+    pub fn append(self, next: Cabinet) -> Result<Self> {
+        Self::merge(self, next)
+    }
+
+    /// Ruby `prepend`: link `prev` in front of this cabinet.
+    pub fn prepend(self, prev: Cabinet) -> Result<Self> {
+        Self::merge(prev, self)
+    }
+
+    fn merge(mut left: Cabinet, mut right: Cabinet) -> Result<Self> {
+        let base = u32::try_from(left.data.len()).map_err(|_| Error::InvalidField {
+            field: "merged cabinet size",
+            value: left.data.len() as u32,
+        })?;
+        let folder_base = left.folders.len();
+        for folder in &mut right.folders {
+            folder.data_start = folder
+                .data_start
+                .checked_add(base)
+                .ok_or(Error::InvalidField {
+                    field: "folder data_start after merge",
+                    value: folder.data_start,
+                })?;
+        }
+        for file in &mut right.files {
+            let resolved = usize::from(file.folder) + folder_base;
+            file.folder = u16::try_from(resolved).map_err(|_| Error::InvalidField {
+                field: "file folder link after merge",
+                value: resolved as u32,
+            })?;
+        }
+        left.data.extend_from_slice(&right.data);
+        left.folders.append(&mut right.folders);
+        left.files.append(&mut right.files);
+        Ok(left)
+    }
+
+    /// Ruby `search`: every embedded cabinet in `data`, in file order.
+    ///
+    /// Scans for `MSCF` signatures and keeps those that parse; a false
+    /// signature is skipped (four bytes past it). Advance goes by the
+    /// cabinet's own `cbCabinet` (never less than the signature width,
+    /// which a zero-length header would otherwise loop on). The Ruby
+    /// implementation's truncation/false-cabinet and InstallShield
+    /// warnings are diagnostics and are not produced.
+    pub fn search(data: &[u8]) -> Vec<Self> {
+        const SIGNATURE: &[u8; 4] = b"MSCF";
+        let mut cabinets = Vec::new();
+        let mut offset = 0usize;
+        while offset + SIGNATURE.len() <= data.len() {
+            if &data[offset..offset + SIGNATURE.len()] == SIGNATURE {
+                if let Ok(cabinet) = Self::parse(data[offset..].to_vec()) {
+                    let advance = (cabinet.cabinet_size as usize).max(SIGNATURE.len());
+                    cabinets.push(cabinet);
+                    offset += advance;
+                    continue;
+                }
+                offset += SIGNATURE.len();
+            } else {
+                offset += 1;
+            }
+        }
+        cabinets
     }
 }
