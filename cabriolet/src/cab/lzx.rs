@@ -139,15 +139,6 @@ impl<'a> MsbBitReader<'a> {
         let value = self.buffer >> (32 - num_bits);
         self.buffer = self.buffer.wrapping_shl(num_bits as u32);
         self.bits_left -= num_bits;
-        eprintln!("{num_bits},{value}");
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open("/tmp/rust_trace.txt")
-        {
-            use std::io::Write;
-            let _ = f.write_all(format!("{num_bits},{value}\n").as_bytes());
-        }
         Ok(value)
     }
 

@@ -234,19 +234,6 @@ impl<'a> QuantumDecoder<'a> {
     }
 
     fn decode_model_symbol(&mut self, model_index: usize) -> Result<u32> {
-        if model_index == MODEL_SELECTOR {
-            eprintln!(
-                "DBG entry: h={} l={} c={} m7={:?}",
-                self.h,
-                self.l,
-                self.c,
-                self.models[MODEL_SELECTOR]
-                    .syms
-                    .iter()
-                    .map(|s| (s.sym, s.cumfreq))
-                    .collect::<Vec<_>>()
-            );
-        }
         let range = ((self.h - self.l) & 0xFFFF) + 1;
         let symf = ((self
             .c
@@ -286,7 +273,6 @@ impl<'a> QuantumDecoder<'a> {
         }
 
         self.normalize_range();
-        eprintln!("sym={} h={} l={} c={}", sym, self.h, self.l, self.c);
         Ok(sym)
     }
 
