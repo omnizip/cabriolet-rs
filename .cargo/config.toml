@@ -1,0 +1,8 @@
+# macOS extension dylibs leave the Ruby/Python symbols for the host
+# interpreter to resolve at load time; Linux allows undefined symbols
+# in shared libraries by default.
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
+
+[target.x86_64-apple-darwin]
+rustflags = ["-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
