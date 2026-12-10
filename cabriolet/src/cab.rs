@@ -3,6 +3,7 @@
 pub mod lzx;
 pub mod mszip;
 pub mod parser;
+pub mod quantum;
 pub mod structures;
 
 pub use parser::Cabinet;
