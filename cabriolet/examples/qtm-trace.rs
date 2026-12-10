@@ -1,8 +1,7 @@
 fn main() {
-    let data = std::fs::read(
-        "/Users/mulgogi/src/omnizip/cabriolet/spec/fixtures/cabextract/mixed.cab",
-    )
-    .expect("read");
+    let data =
+        std::fs::read("/Users/mulgogi/src/omnizip/cabriolet/spec/fixtures/cabextract/mixed.cab")
+            .expect("read");
     let cab = cabriolet::Cabinet::parse(data).expect("parse");
     let folder = &cab.folders[2];
     let wb = ((folder.type_compress >> 8) & 0x1F) as u32;

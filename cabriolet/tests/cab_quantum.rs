@@ -14,9 +14,10 @@ fn fixture_dir() -> String {
 
 #[test]
 fn decodes_quantum_folder_of_mixed_cab() {
-    let Some(data) = std::fs::read(format!("{}/mixed.cab", fixture_dir())).ok().filter(|_| {
-        std::path::Path::new(&format!("{}/mixed.cab", fixture_dir())).exists()
-    }) else {
+    let Some(data) = std::fs::read(format!("{}/mixed.cab", fixture_dir()))
+        .ok()
+        .filter(|_| std::path::Path::new(&format!("{}/mixed.cab", fixture_dir())).exists())
+    else {
         eprintln!("skipping: fixtures not present at {}", fixture_dir());
         return;
     };
@@ -40,8 +41,7 @@ fn decodes_quantum_folder_of_mixed_cab() {
     let payloads = cab.folder_blocks(qtm).expect("blocks");
     let concatenated = payloads.concat();
     let mut decoder =
-        cabriolet::cab::quantum::QuantumDecoder::new(&concatenated, window_bits)
-            .expect("decoder");
+        cabriolet::cab::quantum::QuantumDecoder::new(&concatenated, window_bits).expect("decoder");
     let stream = decoder.decode_folder(output_length).expect("decode");
 
     // Ground truth from 7-Zip: dashes + the self-test sentence.
