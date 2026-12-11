@@ -121,6 +121,16 @@ impl PyCabinet {
 /// cabriolet: Microsoft CAB (none/MSZIP/LZX/Quantum) reader.
 #[pymodule]
 fn cabriolet_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    module_impl(m)
+}
+
+/// The maturin-packaged module name (cabriolet._native).
+#[pymodule]
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    module_impl(m)
+}
+
+fn module_impl(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(detect, m)?)?;
     m.add_class::<PyCabinet>()?;
     Ok(())
