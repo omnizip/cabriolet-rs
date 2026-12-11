@@ -65,6 +65,10 @@ RbSys::ExtensionTask.new("cabriolet_ruby", gemspec) do |ext|
   ]
 end
 
+# The source-gem job (parsanol flow) drives gem:native:any: the
+# RUBY-platform gem built from this tree.
+task "gem:native:any" => %w[engine:sync build]
+
 task default: %w[engine:sync compile]
 
 # Cross-gem builds drive compile/package; make sure the vendored

@@ -1,0 +1,54 @@
+# frozen_string_literal: true
+
+# Root shims: the oxidize-rb cross-gem action (and rake-compiler-dock
+# containers) run `bundle exec rake gem:native:<platform>` from the
+# checkout root, but the gem lives in cabriolet-ruby/. Each shim runs
+# the real task inside the gem directory and copies the built gem up
+# to the root pkg/ where the workflows expect it.
+
+require "fileutils"
+
+GEM_DIR = "cabriolet-ruby"
+
+platforms = %w[
+  x86_64-linux
+  aarch64-linux
+  arm-linux
+  arm-linux-musl
+  aarch64-linux-musl
+  arm64-darwin
+  x86_64-darwin
+  x64-mingw-ucrt
+  aarch64-mingw-ucrt
+]
+
+desc "Run a gem task inside cabriolet-ruby (rake gem_shim[tASK])"
+task :gem_shim, [:task] do |_t, args|
+  Dir.chdir(GEM_DIR) do
+    sh "rake #{args[:task]}"
+  end
+  # Surface built gems at the root pkg/ for the workflows.
+  FileUtils.mkdir_p("pkg")
+  Dir.glob(File.join(GEM_DIR, "pkg", "*.gem")).each do |gem_path|
+    FileUtils.cp(gem_path, "pkg/")
+  end
+end
+
+desc "Sync the vendored engine (delegates into cabriolet-ruby)"
+task :"engine:sync" do
+  Rake::Task[:gem_shim].invoke(:"engine:sync")
+end
+
+desc "Build the source gem for the RUBY platform"
+task :"gem:native:any" do
+  Rake::Task[:gem_shim].invoke(:"gem:native:any")
+end
+
+platforms.each do |platform|
+  desc "Cross-build the gem for #{platform}"
+  task :"gem:native:#{platform}" do
+    Rake::Task[:gem_shim].invoke(:"gem:native:#{platform}")
+  end
+end
+
+task default: :"engine:sync"

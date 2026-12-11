@@ -29,6 +29,7 @@ jobs:
           CABRIOLET_TESTSUITE_DIR: ${{ github.workspace }}/../cabriolet-testsuite
       - name: Ruby smoke (magnus extension, gem flow)
         run: |
+          gem install rb_sys rake-compiler --no-document
           cd cabriolet-ruby
           rake compile
           ruby -I lib -e '
