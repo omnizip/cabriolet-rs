@@ -61,11 +61,16 @@ jobs:
       # major tag moves its rake-compiler-dock image, and one
       # runner/toolchain drift re-broke every consumer's windows leg at
       # once in the 2026-10 window. Bump deliberately, not passively.
+      # working-directory points the dock at the gem: its default build
+      # command (`rake native:$RUBY_TARGET gem`) needs the
+      # RbSys::ExtensionTask's rake-compiler tasks, which live where
+      # the gem lives.
       - uses: oxidize-rb/actions/cross-gem@v1.5.0
         id: cross-gem
         with:
           platform: ${{ matrix.ruby-platform }}
           ruby-versions: "3.2,3.3,3.4,4.0"
+          working-directory: cabriolet-ruby
       - uses: actions/upload-artifact@v4
         with:
           name: cross-gem-${{ matrix.ruby-platform }}
