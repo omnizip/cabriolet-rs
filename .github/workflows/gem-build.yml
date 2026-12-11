@@ -53,7 +53,9 @@ jobs:
       # Sync the vendored engine into ext/ before the cross build; the
       # rake-compiler-dock container only sees the mounted tree.
       - name: Sync the vendored engine
-        run: bundle exec rake engine:sync
+        run: |
+          gem install rb_sys rake-compiler --no-document
+          rake engine:sync
 
       # Pinned to the exact release (ruby#337 pattern): the floating
       # major tag moves its rake-compiler-dock image, and one
