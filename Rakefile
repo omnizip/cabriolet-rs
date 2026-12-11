@@ -49,6 +49,9 @@ platforms.each do |platform|
   task :"gem:native:#{platform}" do
     Rake::Task[:gem_shim].invoke(:"gem:native:#{platform}")
   end
+
+  # The oxidize-rb cross-gem action invokes `rake native:<platform>`.
+  task :"native:#{platform}" => :"gem:native:#{platform}"
 end
 
 task default: :"engine:sync"
