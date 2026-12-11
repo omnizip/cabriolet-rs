@@ -27,19 +27,8 @@ jobs:
       - run: cargo test --workspace
         env:
           CABRIOLET_TESTSUITE_DIR: ${{ github.workspace }}/../cabriolet-testsuite
-      - name: Ruby smoke (magnus extension, gem flow)
-        run: |
-          gem install rb_sys rake-compiler --no-document
-          cd cabriolet-ruby
-          rake compile
-          ruby -I lib -e '
-            require "cabriolet_ruby"
-            raise "Cabriolet::Native missing" unless defined?(Cabriolet::Native)
-            cab = Cabriolet::Native.parse(File.binread("../fixtures/simple_none.cab"))
-            raise "files wrong" unless cab.files.length == 3
-            raise "extract wrong" if cab.extract(0).empty?
-            puts "ruby smoke: #{cab.files.length} files, extract ok"
-          '
+      # The Ruby consumer (magnus ext) now lives inside omnizip/cabriolet
+      # and runs its own CI there; this repo's Ruby-facing surface is gone.
       - name: Python smoke (PyO3 extension)
         run: |
           cargo build -p cabriolet-py --features extension-module

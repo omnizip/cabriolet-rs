@@ -1,3 +1,0 @@
-[workspace]
-members = ["ext/cabriolet_ruby", "ext/cabriolet"]
-resolver = "2"
