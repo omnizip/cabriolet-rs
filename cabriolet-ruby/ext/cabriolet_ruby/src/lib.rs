@@ -61,6 +61,23 @@ fn search(data: RString) -> Result<RArray, Error> {
 }
 
 impl RCabinet {
+    /// Raw header fields for model bridging.
+    fn set_id(&self) -> u16 {
+        self.0.set_id
+    }
+
+    fn cabinet_index(&self) -> u16 {
+        self.0.cabinet_index
+    }
+
+    fn cabinet_size(&self) -> u32 {
+        self.0.cabinet_size
+    }
+
+    fn data_resv(&self) -> u16 {
+        self.0.data_resv
+    }
+
     fn folders(&self) -> Result<RArray, Error> {
         let ruby = Ruby::get().expect("Ruby VM available in extension calls");
         let array = ruby.ary_new();
@@ -69,6 +86,8 @@ impl RCabinet {
             hash.aset("method", method_name(folder.method))?;
             hash.aset("blocks", folder.data_blocks)?;
             hash.aset("level", folder.level)?;
+            hash.aset("type_compress", folder.type_compress)?;
+            hash.aset("data_start", folder.data_start)?;
             array.push(hash)?;
         }
         Ok(array)
@@ -83,6 +102,9 @@ impl RCabinet {
             hash.aset("size", file.size)?;
             hash.aset("folder_index", file.folder_index)?;
             hash.aset("folder", file.folder)?;
+            hash.aset("attribs", file.attributes)?;
+            hash.aset("date", file.date)?;
+            hash.aset("time", file.time)?;
             array.push(hash)?;
         }
         Ok(array)
@@ -139,6 +161,10 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_module_function("search", function!(search, 1))?;
 
     let cabinet = module.define_class("Cabinet", ruby.class_object())?;
+    cabinet.define_method("set_id", method!(RCabinet::set_id, 0))?;
+    cabinet.define_method("cabinet_index", method!(RCabinet::cabinet_index, 0))?;
+    cabinet.define_method("cabinet_size", method!(RCabinet::cabinet_size, 0))?;
+    cabinet.define_method("data_resv", method!(RCabinet::data_resv, 0))?;
     cabinet.define_method("folders", method!(RCabinet::folders, 0))?;
     cabinet.define_method("files", method!(RCabinet::files, 0))?;
     cabinet.define_method("extract", method!(RCabinet::extract, 1))?;

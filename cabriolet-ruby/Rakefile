@@ -54,15 +54,9 @@ gemspec = Gem::Specification.load("cabriolet_ruby.gemspec")
 
 RbSys::ExtensionTask.new("cabriolet_ruby", gemspec) do |ext|
   ext.lib_dir = "lib/cabriolet_ruby"
-  ext.cross_compile = true
-  ext.cross_platform = %w[
-    x86_64-linux
-    aarch64-linux
-    arm64-darwin
-    x86_64-darwin
-    x64-mingw-ucrt
-    aarch64-mingw-ucrt
-  ]
+  # No cross_platform list here: the cross-gem containers set
+  # RUBY_TARGET and rb_sys derives the native:<platform> tasks from it
+  # (the parsanol flow).
 end
 
 # The source-gem job (parsanol flow) drives gem:native:any: the
