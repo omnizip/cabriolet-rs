@@ -7,4 +7,12 @@ require_relative "cabriolet_ruby/version"
 # `defined?(Cabriolet::Native)` to route through the Rust engine and
 # falls back to its pure-Ruby reader when this gem is absent or the
 # extension was skipped (non-CRuby engines).
-require "cabriolet_ruby/cabriolet_ruby"
+# The cross-built gems stage one binary per Ruby ABI
+# (lib/<gem>/<major>.<minor>/<ext>.so); source installs compile a
+# single binary directly under lib/<gem>/.
+begin
+  abi = RUBY_VERSION.split(".")[0, 2].join(".")
+  require "cabriolet_ruby/#{abi}/cabriolet_ruby"
+rescue LoadError
+  require "cabriolet_ruby/cabriolet_ruby"
+end
