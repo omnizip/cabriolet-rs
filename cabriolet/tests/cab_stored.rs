@@ -62,3 +62,22 @@ fn rejects_bad_signature() {
     data[0] = b'X';
     assert!(Cabinet::parse(data).is_err());
 }
+
+#[test]
+fn rejects_empty_cffile_name() {
+    // The Ruby parser fails a cabinet whose first CFFILE record has a
+    // zero-length name ("Cannot read string"); the engine must reject
+    // it at parse time the same way.
+    let mut data = FIXTURE.to_vec();
+    let name_start = data
+        .windows(12)
+        .position(|w| w == b"a/hello.txt\0")
+        .expect("first file name in fixture");
+    data.insert(name_start, 0);
+
+    let err = Cabinet::parse(data).expect_err("empty CFFILE name must be rejected");
+    assert!(
+        err.to_string().contains("CFFILE name length"),
+        "unexpected error: {err}"
+    );
+}
