@@ -159,6 +159,14 @@ impl Cabinet {
                     .ok_or(Error::UnexpectedEof {
                         what: "CFFILE name",
                     })?;
+            // The Ruby parser rejects zero-length names at parse time
+            // ("Cannot read string"); a violation fixture exercises it.
+            if name_len == 0 {
+                return Err(Error::InvalidField {
+                    field: "CFFILE name length",
+                    value: 0,
+                });
+            }
             let name =
                 String::from_utf8_lossy(&data[name_start..name_start + name_len]).into_owned();
             let folder = Self::resolve_folder_index(folder_index, folders.len())?;
