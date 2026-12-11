@@ -1,5 +1,6 @@
 [workspace]
 members = ["cabriolet", "cabriolet-py", "cabriolet-wasm"]
+exclude = ["cabriolet-ruby"]
 resolver = "2"
 
 [workspace.package]
