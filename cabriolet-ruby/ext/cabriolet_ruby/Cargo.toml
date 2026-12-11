@@ -1,0 +1,14 @@
+[package]
+name = "cabriolet_ruby"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT OR Apache-2.0"
+description = "Magnus extension: the cabriolet CAB reader for Ruby"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+magnus = { version = "0.9", features = ["bytes"] }
+cabriolet = { path = "../cabriolet" }

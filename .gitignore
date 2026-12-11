@@ -3,3 +3,14 @@ Cargo.lock.bak
 *.rs.bk
 scripts/cabriolet_ruby.*
 scripts/cabriolet_py.*
+cabriolet-ruby/ext/cabriolet/
+cabriolet-ruby/ext/Cargo.lock
+cabriolet-ruby/pkg/
+cabriolet-ruby/lib/cabriolet_ruby/cabriolet_ruby.so
+cabriolet-ruby/lib/cabriolet_ruby/cabriolet_ruby.bundle
+cabriolet-ruby/target/
+cabriolet-ruby/pkg/
+cabriolet-ruby/lib/cabriolet_ruby/cabriolet_ruby.bundle
+cabriolet-ruby/tmp/
+cabriolet-ruby/ext/cabriolet_ruby/target/
+cabriolet-ruby/ext/target/

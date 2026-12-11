@@ -1,6 +1,6 @@
 //! Magnus binding: the cabriolet CAB reader as a native Ruby
-//! extension. `require "cabriolet_ruby"` defines the `Cabriolet`
-//! module with a `Cabinet` class mirroring the Rust API: parse, list
+//! extension. `require "cabriolet_ruby"` defines `Cabriolet::Native`
+//! with a `Cabinet` class mirroring the Rust API: parse, list
 //! folders/files, extract by index or name, search for embedded
 //! cabinets, and link multi-cabinet sets.
 
@@ -9,7 +9,7 @@ use cabriolet::{Cabinet, Format};
 use magnus::{function, method, prelude::*, wrap, Error, RArray, RString, Ruby};
 
 /// A parsed cabinet wrapped for Ruby.
-#[wrap(class = "Cabriolet::Cabinet", free_immediately)]
+#[wrap(class = "Cabriolet::Native::Cabinet", free_immediately)]
 struct RCabinet(Cabinet);
 
 fn format_name(format: Format) -> &'static str {
@@ -130,7 +130,10 @@ impl RCabinet {
 
 #[magnus::init]
 fn init(ruby: &Ruby) -> Result<(), Error> {
-    let module = ruby.define_module("Cabriolet")?;
+    // Idempotent: when the Ruby cabriolet gem has already defined the
+    // module, the native surface lands under it as Cabriolet::Native.
+    let parent = ruby.define_module("Cabriolet")?;
+    let module = parent.define_module("Native")?;
     module.define_module_function("detect", function!(detect, 1))?;
     module.define_module_function("parse", function!(parse, 1))?;
     module.define_module_function("search", function!(search, 1))?;
