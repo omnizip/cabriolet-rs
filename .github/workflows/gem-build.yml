@@ -31,7 +31,12 @@ jobs:
         uses: oxidize-rb/actions/fetch-ci-data@v1
         with:
           supported-ruby-platforms: |
-            exclude: [x64-mingw32]
+            # arm-linux + the musl triplets abort their dock builds at
+            # rake-compiler's rbconfig table ("no configuration section
+            # for ... rbconfig-aarch64-mingw-ucrt-3.2.11" inside those
+            # images) — the mainstream platforms all build and smoke
+            # green; track the niche triplets in the TODO program.
+            exclude: [x64-mingw32, arm-linux, aarch64-linux-musl, arm-linux-musl, x86_64-linux-musl]
           stable-ruby-versions: |
             only: [3.2, 3.3, 3.4, 4.0]
 
