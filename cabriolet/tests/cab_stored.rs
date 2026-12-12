@@ -81,3 +81,13 @@ fn rejects_empty_cffile_name() {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn extract_all_matches_per_file_extraction() {
+    let cab = Cabinet::parse(FIXTURE.to_vec()).expect("parse");
+    let all = cab.extract_all().expect("extract_all");
+    assert_eq!(all.len(), cab.files.len());
+    for (index, bytes) in all {
+        assert_eq!(bytes, cab.extract_file(index).expect("extract_file"));
+    }
+}

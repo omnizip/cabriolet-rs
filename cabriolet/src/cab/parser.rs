@@ -324,6 +324,59 @@ impl Cabinet {
         Ok(s)
     }
 
+    /// Extract every file, decoding each folder exactly once.
+    ///
+    /// Files come back in record order as `(record index, bytes)`.
+    /// [`Self::extract_file`] re-decodes the file's whole folder on
+    /// every call, so bulk callers (MSI extraction) use this walk:
+    /// folders outer, files inner, one decoded stream resident at a
+    /// time — linear instead of quadratic on multi-file folders.
+    pub fn extract_all(&self) -> Result<Vec<(usize, Vec<u8>)>> {
+        let mut out: Vec<Option<Vec<u8>>> = vec![None; self.files.len()];
+        for (folder_index, _folder) in self.folders.iter().enumerate() {
+            let indices: Vec<usize> = self
+                .files
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| usize::from(f.folder) == folder_index)
+                .map(|(i, _)| i)
+                .collect();
+            if indices.is_empty() {
+                continue;
+            }
+            let stream = self.folder_stream(folder_index)?;
+            for i in indices {
+                let file = &self.files[i];
+                let start = file.folder_offset as usize;
+                let end = start
+                    .checked_add(file.size as usize)
+                    .ok_or(Error::InvalidField {
+                        field: "folder_offset + size",
+                        value: file.size,
+                    })?;
+                let bytes = stream
+                    .get(start..end)
+                    .ok_or(Error::OutOfRange {
+                        kind: "folder stream range",
+                        index: end,
+                        count: stream.len(),
+                    })?
+                    .to_vec();
+                out[i] = Some(bytes);
+            }
+        }
+        out.into_iter()
+            .enumerate()
+            .map(|(i, bytes)| {
+                bytes.map(|b| (i, b)).ok_or(Error::OutOfRange {
+                    kind: "file",
+                    index: i,
+                    count: self.files.len(),
+                })
+            })
+            .collect()
+    }
+
     /// Extract one file by record index: slice the folder stream.
     pub fn extract_file(&self, index: usize) -> Result<Vec<u8>> {
         let file = self.files.get(index).ok_or(Error::OutOfRange {
