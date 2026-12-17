@@ -146,7 +146,10 @@ fn kwaj_parses_libmspack_fixtures() {
             count += 1;
         }
     }
-    assert!(count >= 40, "expected the kwajd fixture set, parsed {count}");
+    assert!(
+        count >= 40,
+        "expected the kwajd fixture set, parsed {count}"
+    );
 }
 
 #[test]
@@ -235,7 +238,10 @@ fn oab_full_round_trips_across_blocks() {
     let decoded = oab::decompress_full(&encoded).expect("decompress");
     assert_eq!(decoded, data);
     // Determinism.
-    assert_eq!(encoded, oab::compress_full(&data, 32_768).expect("compress"));
+    assert_eq!(
+        encoded,
+        oab::compress_full(&data, 32_768).expect("compress")
+    );
 }
 
 #[test]
