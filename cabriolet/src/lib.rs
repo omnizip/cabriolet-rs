@@ -10,6 +10,7 @@ pub mod chm;
 pub mod crc32;
 pub mod detect;
 pub mod error;
+pub mod hlp;
 pub mod huffman;
 pub mod kwaj;
 pub mod lzss;
