@@ -13,6 +13,7 @@ pub mod error;
 pub mod hlp;
 pub mod huffman;
 pub mod kwaj;
+pub mod lit;
 pub mod lzss;
 pub mod oab;
 pub mod szdd;
