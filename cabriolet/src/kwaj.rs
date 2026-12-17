@@ -301,7 +301,14 @@ fn split_filename(filename: &str) -> (String, Option<String>) {
     if let Some(dot) = basename.rfind('.') {
         let name = &basename[..dot];
         let ext = &basename[dot + 1..];
-        (name.to_string(), if ext.is_empty() { None } else { Some(ext.to_string()) })
+        (
+            name.to_string(),
+            if ext.is_empty() {
+                None
+            } else {
+                Some(ext.to_string())
+            },
+        )
     } else {
         (basename.to_string(), None)
     }

@@ -139,8 +139,8 @@ pub fn compress(data: &[u8], mode: LzssMode) -> Vec<u8> {
                 Op::Literal(byte) => out.push(byte),
                 Op::Match { offset, length } => {
                     let low = (offset & 0xFF) as u8;
-                    let high = ((((offset >> 8) & 0x0F) as u8) << 4)
-                        | (((length - 3) & 0x0F) as u8);
+                    let high =
+                        ((((offset >> 8) & 0x0F) as u8) << 4) | (((length - 3) & 0x0F) as u8);
                     out.push(low);
                     out.push(high);
                 }

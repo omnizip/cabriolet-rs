@@ -50,9 +50,9 @@ fn invalid(field: &'static str, value: u32) -> Error {
 /// Returns structure/CRC errors for malformed input and propagates LZX
 /// decoder errors for compressed blocks.
 pub fn decompress_full(data: &[u8]) -> Result<Vec<u8>> {
-    let header = data.get(..FULL_HEADER_SIZE).ok_or(Error::UnexpectedEof {
-        what: "OAB header",
-    })?;
+    let header = data
+        .get(..FULL_HEADER_SIZE)
+        .ok_or(Error::UnexpectedEof { what: "OAB header" })?;
     let version_hi = u32le(header, 0);
     let version_lo = u32le(header, 4);
     let block_max = u32le(header, 8) as usize;
@@ -89,7 +89,10 @@ pub fn decompress_full(data: &[u8]) -> Result<Vec<u8>> {
         cursor += compressed_size;
         if flags == 0 {
             if compressed_size != uncompressed_size {
-                return Err(invalid("OAB uncompressed block size", compressed_size as u32));
+                return Err(invalid(
+                    "OAB uncompressed block size",
+                    compressed_size as u32,
+                ));
             }
             if crc32(payload) != expected_crc {
                 return Err(invalid("OAB block CRC", crc32(payload)));
@@ -134,25 +137,31 @@ pub fn decompress_incremental(patch: &[u8], base: &[u8]) -> Result<Vec<u8>> {
     let mut remaining = target_size;
     let mut out = Vec::with_capacity(target_size.min(64 * 1024 * 1024));
     while remaining > 0 {
-        let block = patch
-            .get(cursor..cursor + PATCH_BLOCK_HEADER_SIZE)
-            .ok_or(Error::UnexpectedEof {
-                what: "OAB patch block header",
-            })?;
+        let block =
+            patch
+                .get(cursor..cursor + PATCH_BLOCK_HEADER_SIZE)
+                .ok_or(Error::UnexpectedEof {
+                    what: "OAB patch block header",
+                })?;
         cursor += PATCH_BLOCK_HEADER_SIZE;
         let flags = u32le(block, 0);
         let patch_size = u32le(block, 4) as usize;
         let block_target = u32le(block, 8) as usize;
         let source_size = u32le(block, 12) as usize;
         let expected_crc = u32le(block, 16);
-        if block_target > block_max || block_target > remaining || source_size > block_max || flags > 1 {
+        if block_target > block_max
+            || block_target > remaining
+            || source_size > block_max
+            || flags > 1
+        {
             return Err(invalid("OAB patch block header", flags));
         }
-        let payload = patch
-            .get(cursor..cursor.saturating_add(patch_size))
-            .ok_or(Error::UnexpectedEof {
-                what: "OAB patch block data",
-            })?;
+        let payload =
+            patch
+                .get(cursor..cursor.saturating_add(patch_size))
+                .ok_or(Error::UnexpectedEof {
+                    what: "OAB patch block data",
+                })?;
         cursor += patch_size;
         if flags == 0 {
             if crc32(payload) != expected_crc {
@@ -220,10 +229,9 @@ pub fn compress_full(data: &[u8], block_size: usize) -> Result<Vec<u8>> {
 /// 4 GiB.
 pub fn compress_incremental(target: &[u8], base: &[u8], block_size: usize) -> Result<Vec<u8>> {
     let effective_block = block_size.max(16);
-    let (Ok(source_total), Ok(target_total)) = (
-        u32::try_from(base.len()),
-        u32::try_from(target.len()),
-    ) else {
+    let (Ok(source_total), Ok(target_total)) =
+        (u32::try_from(base.len()), u32::try_from(target.len()))
+    else {
         return Err(invalid("OAB target_size", 0));
     };
     let mut out = Vec::new();
