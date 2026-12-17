@@ -205,7 +205,7 @@ impl Chm {
         let version = u32le(&data, 4)?;
         let timestamp = u32le(&data, 16)?;
         let language = u32le(&data, 20)?;
-        if &data[40..56] != GUID1 && &data[40..56] != GUID2 {
+        if data[40..56] != GUID1 && data[40..56] != GUID2 {
             return Err(Error::InvalidSignature {
                 expected: "CHM GUID".to_string(),
                 got: format!("{:02X?}", &data[40..56]),
