@@ -6,10 +6,17 @@
 //! differential harness (Ruby ↔ Rust byte-identical output).
 
 pub mod cab;
+pub mod crc32;
 pub mod detect;
 pub mod error;
 pub mod huffman;
+pub mod kwaj;
+pub mod lzss;
+pub mod oab;
+pub mod szdd;
 
 pub use cab::{Cabinet, File, Folder};
 pub use detect::{detect_bytes, detect_path, Format};
 pub use error::{Error, Result};
+pub use kwaj::KwajHeader;
+pub use szdd::SzddHeader;
