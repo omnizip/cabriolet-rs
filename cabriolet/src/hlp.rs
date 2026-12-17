@@ -304,10 +304,11 @@ impl QuickHelp {
         Self::parse(data.to_vec())
     }
 
-    /// Raw topic-text payload for `topic`.
+    /// Raw topic-text payload for `topic` (topic offsets are relative to
+    /// the topic-text section, as in the Ruby decompressor).
     #[must_use]
     pub fn topic_data(&self, topic: &QuickHelpTopic) -> &[u8] {
-        let start = topic.offset as usize;
+        let start = (self.topic_text_offset as usize).saturating_add(topic.offset as usize);
         let end = start.saturating_add(topic.size as usize);
         self.data.get(start..end).unwrap_or(&[])
     }
@@ -326,6 +327,319 @@ impl QuickHelp {
         })?;
         self.context_map.get(pos).map(|v| usize::from(*v))
     }
+
+    /// Decompress the raw topic payload at `topic_index` (Huffman, then
+    /// keyword/control-byte expansion), mirroring Ruby
+    /// `QuickHelp::Decompressor#decompress_topic`.
+    ///
+    /// # Errors
+    ///
+    /// Out-of-range topic, malformed Huffman tree, or truncated data.
+    pub fn decompress_topic(&self, topic_index: usize) -> Result<Vec<u8>> {
+        let topic = self.topics.get(topic_index).ok_or(Error::OutOfRange {
+            kind: "QuickHelp topic",
+            index: topic_index,
+            count: self.topics.len(),
+        })?;
+        let raw = self.topic_data(topic);
+        if raw.len() < 2 {
+            return Err(Error::UnexpectedEof {
+                what: "QuickHelp topic length",
+            });
+        }
+        let decompressed_length = usize::from(u16::from_le_bytes([raw[0], raw[1]]));
+        let encoded = &raw[2..];
+        let compact = if self.huffman_tree.is_empty() {
+            encoded.to_vec()
+        } else {
+            quickhelp_huffman_decode(encoded, &self.huffman_tree)?
+        };
+        quickhelp_keyword_decode(&compact, decompressed_length, &self.keywords)
+    }
+
+    /// Decompress and parse a topic into plain text (commands filtered,
+    /// lines joined with `\n`), mirroring Ruby `extract_topic_text`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`QuickHelp::decompress_topic`] errors plus malformed
+    /// line-record errors.
+    pub fn extract_topic_text(&self, topic_index: usize) -> Result<String> {
+        let data = self.decompress_topic(topic_index)?;
+        quickhelp_parse_topic_text(&data, self.control_character)
+    }
+}
+
+fn quickhelp_huffman_decode(data: &[u8], values: &[u16]) -> Result<Vec<u8>> {
+    if values.is_empty() {
+        return Ok(data.to_vec());
+    }
+    let n = values.len();
+    if n % 2 == 0 {
+        return Err(Error::InvalidField {
+            field: "QuickHelp Huffman node count",
+            value: n as u32,
+        });
+    }
+    #[derive(Clone, Copy)]
+    enum Node {
+        Empty,
+        Leaf(u8),
+        Internal { left: usize, right: usize },
+    }
+    let mut nodes = vec![Node::Empty; n];
+    let mut symbol_used = [false; 256];
+    for (i, &value) in values.iter().enumerate() {
+        if value & 0x8000 != 0 {
+            let symbol = (value & 0xFF) as u8;
+            if symbol_used[usize::from(symbol)] {
+                return Err(Error::InvalidField {
+                    field: "QuickHelp Huffman duplicate symbol",
+                    value: u32::from(symbol),
+                });
+            }
+            symbol_used[usize::from(symbol)] = true;
+            nodes[i] = Node::Leaf(symbol);
+        } else {
+            let child0 = (value / 2) as usize;
+            let child1 = i + 1;
+            if child0 >= n || child1 >= n {
+                return Err(Error::InvalidField {
+                    field: "QuickHelp Huffman child index",
+                    value: u32::from(value),
+                });
+            }
+            if matches!(nodes[child0], Node::Internal { .. }) {
+                return Err(Error::InvalidField {
+                    field: "QuickHelp Huffman cycle",
+                    value: u32::from(value),
+                });
+            }
+            nodes[i] = Node::Internal {
+                left: child0,
+                right: child1,
+            };
+        }
+    }
+    if let Node::Leaf(symbol) = nodes[0] {
+        return Ok(vec![symbol]);
+    }
+    let mut out = Vec::new();
+    let mut byte_idx = 0usize;
+    let mut bit_idx = 0u8;
+    'outer: loop {
+        let mut cur = 0usize;
+        loop {
+            match nodes[cur] {
+                Node::Leaf(symbol) => {
+                    out.push(symbol);
+                    break;
+                }
+                Node::Internal { left, right } => {
+                    if byte_idx >= data.len() {
+                        break 'outer;
+                    }
+                    let bit = (data[byte_idx] >> (7 - bit_idx)) & 1;
+                    bit_idx += 1;
+                    if bit_idx == 8 {
+                        bit_idx = 0;
+                        byte_idx += 1;
+                    }
+                    cur = if bit == 1 { right } else { left };
+                    if cur >= n {
+                        return Err(Error::InvalidField {
+                            field: "QuickHelp Huffman node index",
+                            value: cur as u32,
+                        });
+                    }
+                }
+                Node::Empty => {
+                    return Err(Error::InvalidField {
+                        field: "QuickHelp Huffman node",
+                        value: cur as u32,
+                    });
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn quickhelp_keyword_decode(
+    data: &[u8],
+    output_length: usize,
+    keywords: &[String],
+) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(output_length);
+    let mut pos = 0usize;
+    while out.len() < output_length && pos < data.len() {
+        let byte = data[pos];
+        pos += 1;
+        if !(0x10..=0x1A).contains(&byte) {
+            out.push(byte);
+        } else if byte == 0x1A {
+            let escaped = *data.get(pos).ok_or(Error::UnexpectedEof {
+                what: "QuickHelp escape byte",
+            })?;
+            pos += 1;
+            out.push(escaped);
+        } else if byte == 0x19 {
+            let repeat_byte = *data.get(pos).ok_or(Error::UnexpectedEof {
+                what: "QuickHelp byte run",
+            })?;
+            let repeat_count = usize::from(*data.get(pos + 1).ok_or(Error::UnexpectedEof {
+                what: "QuickHelp byte run",
+            })?);
+            pos += 2;
+            out.extend(std::iter::repeat(repeat_byte).take(repeat_count));
+        } else if byte == 0x18 {
+            let space_count = usize::from(*data.get(pos).ok_or(Error::UnexpectedEof {
+                what: "QuickHelp space run",
+            })?);
+            pos += 1;
+            out.extend(std::iter::repeat(b' ').take(space_count));
+        } else {
+            let low = *data.get(pos).ok_or(Error::UnexpectedEof {
+                what: "QuickHelp dictionary index",
+            })?;
+            pos += 1;
+            let append_space = byte & 0x04 != 0;
+            let index = ((usize::from(byte & 0x03)) << 8) | usize::from(low);
+            let keyword = keywords.get(index).ok_or(Error::InvalidField {
+                field: "QuickHelp keyword index",
+                value: index as u32,
+            })?;
+            out.extend_from_slice(keyword.as_bytes());
+            if append_space {
+                out.push(b' ');
+            }
+        }
+    }
+    out.truncate(output_length);
+    Ok(out)
+}
+
+fn quickhelp_parse_topic_text(data: &[u8], control_char: u8) -> Result<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let text_length = usize::from(data[pos]);
+        pos += 1;
+        if text_length < 2 {
+            return Err(Error::InvalidField {
+                field: "QuickHelp line length",
+                value: text_length as u32,
+            });
+        }
+        let text_bytes = text_length - 2;
+        let text_slice = data
+            .get(pos..pos + text_bytes)
+            .ok_or(Error::UnexpectedEof {
+                what: "QuickHelp topic text",
+            })?;
+        pos += text_bytes;
+        let _newline = *data.get(pos).ok_or(Error::UnexpectedEof {
+            what: "QuickHelp topic newline",
+        })?;
+        pos += 1;
+        let attr_length = usize::from(*data.get(pos).ok_or(Error::UnexpectedEof {
+            what: "QuickHelp attribute length",
+        })?);
+        pos += 1;
+        let attr_bytes = attr_length.saturating_sub(1);
+        let _ = data
+            .get(pos..pos + attr_bytes)
+            .ok_or(Error::UnexpectedEof {
+                what: "QuickHelp line attributes",
+            })?;
+        pos += attr_bytes;
+        if pos < data.len() && data[pos] == 0xFF {
+            pos += 1;
+        }
+        let text = String::from_utf8_lossy(text_slice).into_owned();
+        let bytes = text.as_bytes();
+        if bytes.len() >= 2 && bytes[0] == control_char {
+            match bytes[1] {
+                b'n' | b'l' | b'z' | b'g' | b'i' | b'x' | b'u' | b'c' | b'>' | b'<' | b'r'
+                | b'y' | b'p' | b'e' | b'm' => continue,
+                _ => {}
+            }
+        }
+        lines.push(text);
+    }
+    Ok(lines.join("\n"))
+}
+
+/// Decompress Zeck LZ77 data (WinHelp topic compression), ported from
+/// `hlp/winhelp/zeck_lz77.rb`.
+///
+/// # Errors
+///
+/// `InvalidField` for references outside the 4 KiB window.
+pub fn zeck_lz77_decompress(input: &[u8], output_size: usize) -> Result<Vec<u8>> {
+    use std::collections::VecDeque;
+    const WINDOW_SIZE: usize = 4096;
+    let mut out = Vec::with_capacity(output_size);
+    let mut window: VecDeque<u8> = VecDeque::new();
+    let mut input_pos = 0usize;
+    while out.len() < output_size && input_pos < input.len() {
+        let flags = input[input_pos];
+        input_pos += 1;
+        for bit in 0..8u8 {
+            if out.len() >= output_size {
+                break;
+            }
+            if flags & (1 << bit) == 0 {
+                let Some(&byte) = input.get(input_pos) else {
+                    return Ok(out);
+                };
+                input_pos += 1;
+                out.push(byte);
+                if window.len() >= WINDOW_SIZE {
+                    window.pop_front();
+                }
+                window.push_back(byte);
+            } else {
+                if input_pos + 1 >= input.len() {
+                    break;
+                }
+                let byte1 = input[input_pos];
+                let byte2 = input[input_pos + 1];
+                input_pos += 2;
+                let offset = (usize::from(byte1 & 0xF0) << 4) | usize::from(byte2);
+                let mut length = usize::from(byte1 & 0x0F) + 3;
+                if length == 18 && input_pos < input.len() {
+                    let extra = input[input_pos];
+                    input_pos += 1;
+                    length = usize::from(extra) + 19;
+                }
+                let start_pos = window.len() as isize - offset as isize;
+                if start_pos < 0 {
+                    return Err(Error::InvalidField {
+                        field: "Zeck LZ77 offset",
+                        value: offset as u32,
+                    });
+                }
+                for window_pos in (start_pos as usize..).take(length) {
+                    let byte = if window_pos < window.len() {
+                        window[window_pos]
+                    } else {
+                        let idx = out.len().checked_sub(offset).ok_or(Error::InvalidField {
+                            field: "Zeck LZ77 distance",
+                            value: offset as u32,
+                        })?;
+                        out[idx]
+                    };
+                    out.push(byte);
+                    if window.len() >= WINDOW_SIZE {
+                        window.pop_front();
+                    }
+                    window.push_back(byte);
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
