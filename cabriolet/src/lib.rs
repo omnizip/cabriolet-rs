@@ -6,6 +6,7 @@
 //! differential harness (Ruby ↔ Rust byte-identical output).
 
 pub mod cab;
+pub mod chm;
 pub mod crc32;
 pub mod detect;
 pub mod error;
