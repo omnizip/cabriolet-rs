@@ -29,6 +29,10 @@ pub enum Error {
     #[error("unsupported compression method {method} (method {code})")]
     UnsupportedMethod { method: &'static str, code: u16 },
 
+    /// A format feature (for example DRM encryption) is not supported.
+    #[error("unsupported: {what}")]
+    Unsupported { what: String },
+
     /// Filesystem access failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),
