@@ -364,7 +364,7 @@ impl Cabinet {
             CompressionMethod::None => Ok(payloads.into_iter().flatten().collect()),
             CompressionMethod::MsZip => {
                 let refs: Vec<&[u8]> = payloads.iter().map(|p| p.as_slice()).collect();
-                super::mszip::decode_folder(&refs)
+                super::mszip::decode_folder_limited(&refs, output_length)
             }
             CompressionMethod::Lzx => {
                 let concatenated = payloads.concat();

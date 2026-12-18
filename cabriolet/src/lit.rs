@@ -542,7 +542,7 @@ impl Lit {
         for &point in &section.reset_table {
             points.push(point as usize);
         }
-        let mut out = Vec::with_capacity(uncompressed_length);
+        let mut out = Vec::with_capacity(uncompressed_length.min(16 << 20));
         let mut remaining = uncompressed_length;
         for (idx, &start) in points.iter().enumerate() {
             let end = points

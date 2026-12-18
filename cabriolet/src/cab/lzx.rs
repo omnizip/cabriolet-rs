@@ -291,7 +291,7 @@ impl<'a> LzxDecoder<'a> {
 
     /// Decode the whole folder stream: `output_length` bytes total.
     pub fn decode_folder(&mut self) -> Result<Vec<u8>> {
-        let mut output = Vec::with_capacity(self.output_length.min(1 << 30));
+        let mut output = Vec::with_capacity(self.output_length.min(16 << 20));
         if self.output_length > 0 {
             // Intel filesize header, once per stream (Ruby: top of decompress).
             if !self.header_read {
@@ -360,6 +360,13 @@ impl<'a> LzxDecoder<'a> {
             // cabriolet#34: end-of-frame alignment drops only buffered
             // bits to the 16-bit word boundary — never refills.
             self.br.align_to_word();
+
+            // Salvage mode pads past EOF with zero bits; stop once the
+            // input is exhausted instead of decoding a zero stream up to
+            // the declared output length.
+            if self.br.salvage && self.br.input_end {
+                break;
+            }
         }
 
         Ok(())

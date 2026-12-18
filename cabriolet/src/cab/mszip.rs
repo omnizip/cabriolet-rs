@@ -98,9 +98,25 @@ impl<'a> BitReader<'a> {
 /// Decodes a whole MSZIP folder from its per-block payloads and returns
 /// the folder stream (the concatenated frame outputs).
 pub fn decode_folder(blocks: &[&[u8]]) -> Result<Vec<u8>> {
+    decode_folder_inner(blocks, None)
+}
+
+/// Like [`decode_folder`] but stops after at most `max_output` decoded
+/// bytes (matching the Ruby decompressor's `decompress(bytes)` call,
+/// and bounding expansion from malformed payloads).
+///
+/// # Errors
+///
+/// Same as [`decode_folder`].
+pub fn decode_folder_limited(blocks: &[&[u8]], max_output: usize) -> Result<Vec<u8>> {
+    decode_folder_inner(blocks, Some(max_output))
+}
+
+fn decode_folder_inner(blocks: &[&[u8]], max_output: Option<usize>) -> Result<Vec<u8>> {
     let mut window = vec![0u8; FRAME_SIZE];
     let mut window_posn: usize = 0;
     let mut stream = Vec::new();
+    let limit = max_output.unwrap_or(usize::MAX);
 
     for payload in blocks {
         if payload.len() < 2 || payload[0] != SIGNATURE_C || payload[1] != SIGNATURE_K {
@@ -113,25 +129,33 @@ pub fn decode_folder(blocks: &[&[u8]]) -> Result<Vec<u8>> {
             });
         }
         let mut br = BitReader::new(&payload[2..]);
-        decode_frame(&mut br, &mut window, &mut window_posn, &mut stream)?;
+        let complete = decode_frame(&mut br, &mut window, &mut window_posn, &mut stream, limit)?;
+        if !complete || stream.len() >= limit {
+            break;
+        }
+    }
+    if stream.len() > limit {
+        stream.truncate(limit);
     }
     Ok(stream)
 }
 
+/// Returns `Ok(false)` when the output limit was reached mid-frame.
 fn decode_frame(
     br: &mut BitReader,
     window: &mut [u8],
     window_posn: &mut usize,
     stream: &mut Vec<u8>,
-) -> Result<()> {
+    limit: usize,
+) -> Result<bool> {
     let mut literal_lengths = vec![0usize; LITERAL_MAXSYMBOLS];
     let mut distance_lengths = vec![0usize; DISTANCE_MAXSYMBOLS];
 
     let mut last_block = br.read_bits(1)? as usize;
     loop {
         let block_type = br.read_bits(2)?;
-        match block_type {
-            0 => inflate_stored_block(br, window, window_posn, stream)?,
+        let complete = match block_type {
+            0 => inflate_stored_block(br, window, window_posn, stream, limit)?,
             1 => {
                 // Fixed trees (RFC 1951).
                 for (i, len) in literal_lengths.iter_mut().enumerate() {
@@ -150,7 +174,8 @@ fn decode_frame(
                     stream,
                     &literal_lengths,
                     &distance_lengths,
-                )?;
+                    limit,
+                )?
             }
             2 => {
                 build_dynamic_trees(br, &mut literal_lengths, &mut distance_lengths)?;
@@ -161,7 +186,8 @@ fn decode_frame(
                     stream,
                     &literal_lengths,
                     &distance_lengths,
-                )?;
+                    limit,
+                )?
             }
             _ => {
                 return Err(Error::InvalidField {
@@ -169,6 +195,9 @@ fn decode_frame(
                     value: block_type,
                 })
             }
+        };
+        if !complete || stream.len() >= limit {
+            break;
         }
         if last_block == 1 {
             break;
@@ -177,9 +206,11 @@ fn decode_frame(
     }
 
     // Flush the frame: everything decoded so far is the frame's output.
-    stream.extend_from_slice(&window[..*window_posn]);
+    let take = (*window_posn).min(limit.saturating_sub(stream.len()));
+    stream.extend_from_slice(&window[..take]);
+    let complete = take == *window_posn;
     *window_posn = 0;
-    Ok(())
+    Ok(complete)
 }
 
 fn inflate_stored_block(
@@ -187,7 +218,8 @@ fn inflate_stored_block(
     window: &mut [u8],
     window_posn: &mut usize,
     stream: &mut Vec<u8>,
-) -> Result<()> {
+    limit: usize,
+) -> Result<bool> {
     br.byte_align();
     let length = br.read_bits(16)? as usize;
     let complement = br.read_bits(16)? as usize;
@@ -198,6 +230,9 @@ fn inflate_stored_block(
         });
     }
     for _ in 0..length {
+        if stream.len() + *window_posn >= limit {
+            return Ok(false);
+        }
         let byte = br.read_bits(8)? as u8;
         window[*window_posn] = byte;
         *window_posn += 1;
@@ -206,7 +241,7 @@ fn inflate_stored_block(
             *window_posn = 0;
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn build_dynamic_trees(
@@ -276,11 +311,15 @@ fn inflate_huffman_block(
     stream: &mut Vec<u8>,
     literal_lengths: &[usize],
     distance_lengths: &[usize],
-) -> Result<()> {
+    limit: usize,
+) -> Result<bool> {
     let literal_table = huffman::DecodeTable::build(literal_lengths);
     let distance_table = huffman::DecodeTable::build(distance_lengths);
 
     loop {
+        if stream.len() + *window_posn >= limit {
+            return Ok(false);
+        }
         let code = literal_table.decode(&mut || br.next_bit())?;
         match code {
             0..=255 => {
@@ -291,7 +330,7 @@ fn inflate_huffman_block(
                     *window_posn = 0;
                 }
             }
-            256 => return Ok(()),
+            256 => return Ok(true),
             _ => {
                 let code = code as usize;
                 let length_code = code - 257;
@@ -326,6 +365,9 @@ fn inflate_huffman_block(
                 };
                 let mut mp = match_posn;
                 for _ in 0..length {
+                    if stream.len() + *window_posn >= limit {
+                        return Ok(false);
+                    }
                     window[*window_posn] = window[mp];
                     *window_posn += 1;
                     mp = (mp + 1) & (FRAME_SIZE - 1);
