@@ -139,15 +139,35 @@ fn kwaj_parses_libmspack_fixtures() {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let data = std::fs::read(&path).expect("read fixture");
         let result = kwaj::parse(&data);
-        if name == "f04.kwj" || name == "cve-2018-14681.kwj" {
+        // Malformed libmspack fixtures: truncated filename/extension fields
+        // without a null terminator (rejected by Ruby and Rust alike).
+        const MALFORMED: &[&str] = &[
+            "cve-2018-14681.kwj",
+            "f04.kwj",
+            "f14.kwj",
+            "f24.kwj",
+            "f34.kwj",
+            "f44.kwj",
+            "f54.kwj",
+            "f64.kwj",
+            "f74.kwj",
+            "f84.kwj",
+            "f90.kwj",
+            "f91.kwj",
+            "f92.kwj",
+            "f93.kwj",
+            "f94.kwj",
+        ];
+        if MALFORMED.contains(&name) {
             assert!(result.is_err(), "{name} should be rejected");
         } else {
             let _header = result.unwrap_or_else(|e| panic!("{name}: {e}"));
             count += 1;
         }
     }
+    // 51 fixtures in the libmspack set minus the 15 malformed ones above.
     assert!(
-        count >= 40,
+        count >= 36,
         "expected the kwajd fixture set, parsed {count}"
     );
 }

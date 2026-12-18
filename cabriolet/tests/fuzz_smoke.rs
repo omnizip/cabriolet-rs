@@ -19,9 +19,7 @@ fn mutate(base: &[u8], seed: u64, flips: usize) -> Vec<u8> {
         if data.is_empty() {
             break;
         }
-        state = state
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1);
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
         let index = ((state >> 33) as usize) % data.len();
         data[index] = match (state >> 3) % 3 {
             0 => (state >> 8) as u8,
