@@ -14,3 +14,8 @@ cabriolet-ruby/lib/cabriolet_ruby/cabriolet_ruby.bundle
 cabriolet-ruby/tmp/
 cabriolet-ruby/ext/cabriolet_ruby/target/
 cabriolet-ruby/ext/target/
+
+# cargo-fuzz
+/fuzz/target
+/fuzz/artifacts
+/fuzz/corpus
