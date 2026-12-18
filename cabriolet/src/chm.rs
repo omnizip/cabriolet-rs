@@ -486,7 +486,7 @@ impl Chm {
             Some(offsets) if offsets.len() > 1 => {
                 let step = reset_frames.max(1);
                 let chunk_limit = (reset_frames * LZX_FRAME_SIZE as usize).max(1);
-                let mut out = Vec::with_capacity(output_len);
+                let mut out = Vec::with_capacity(output_len.min(16 << 20));
                 let mut remaining = output_len;
                 let mut index = 0usize;
                 while remaining > 0 {
