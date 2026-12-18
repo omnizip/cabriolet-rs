@@ -41,7 +41,7 @@ fn bill_lit_parses_metadata_and_manifest() {
     assert_eq!(manifest_bytes.len(), 276);
 
     let manifest = lit.manifest.as_ref().expect("manifest");
-    assert_eq!(manifest.mappings.len(), 1);
+    assert_eq!(manifest.mappings.len(), 7);
     let mapping = &manifest.mappings[0];
     assert_eq!(mapping.internal_name, "bill2");
     assert_eq!(mapping.original_name, "bill2.htm");
@@ -92,7 +92,7 @@ fn greek_art_lit_parses() {
     let dir = lit.directory.as_ref().expect("directory");
     assert_eq!(dir.entries.len(), 45);
     let manifest = lit.manifest.as_ref().expect("manifest");
-    assert_eq!(manifest.mappings.len(), 1);
+    assert_eq!(manifest.mappings.len(), 8);
     let section2 = lit.sections[2].as_ref().expect("section 2");
     assert_eq!(section2.name, "EbEncryptDS");
     assert!(section2.encrypted && section2.compressed);
@@ -113,7 +113,7 @@ fn journey_lit_parses() {
     let dir = lit.directory.as_ref().expect("directory");
     assert_eq!(dir.entries.len(), 134);
     let manifest = lit.manifest.as_ref().expect("manifest");
-    assert_eq!(manifest.mappings.len(), 46);
+    assert_eq!(manifest.mappings.len(), 54);
     let first = &manifest.mappings[0];
     assert_eq!(first.original_name, "Chapter1.htm");
     assert_eq!(first.content_type, "text/html");

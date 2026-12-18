@@ -128,10 +128,7 @@ fn read_encint(chunk: &[u8], pos: &mut usize, end: usize) -> Option<u64> {
 }
 
 fn is_system_name(name: &str) -> bool {
-    matches!(
-        name,
-        CONTENT_NAME | CONTROL_NAME | SPANINFO_NAME | RTABLE_NAME
-    )
+    name.starts_with("::")
 }
 
 fn parse_pmgl_chunk(chunk: &[u8]) -> Vec<ChmFile> {
@@ -344,7 +341,10 @@ impl Chm {
     /// Find a regular file entry by exact name.
     #[must_use]
     pub fn find(&self, name: &str) -> Option<usize> {
-        self.files.iter().position(|f| f.filename == name)
+        let trimmed = name.trim_start_matches('/');
+        self.files
+            .iter()
+            .position(|f| f.filename == name || f.filename.trim_start_matches('/') == trimmed)
     }
 
     fn system_file(&self, name: &str) -> Option<&ChmFile> {
@@ -423,7 +423,10 @@ impl Chm {
             return Err(invalid("CHM reset interval", reset_interval as u32));
         }
 
-        let (uncomp_len, start_offset) = if let Some(rtable) = self.system_file(RTABLE_NAME) {
+        // ResetTable entries are compressed offsets at frame boundaries
+        // (one per frame, plus the stream end); each reset interval is an
+        // independent LZX stream. SpanInfo-only files are one stream.
+        let (uncomp_len, reset_offsets) = if let Some(rtable) = self.system_file(RTABLE_NAME) {
             let data = self.read_section0(rtable)?;
             if data.len() < 40 {
                 return Err(invalid("CHM ResetTable length", data.len() as u32));
@@ -433,23 +436,29 @@ impl Chm {
                 return Err(invalid("CHM ResetTable frame_len", frame_len as u32));
             }
             let uncomp_len = u64le(&data, 16)?;
-            let num_entries = u64::from(u32le(&data, 4)?);
+            let num_entries = u32le(&data, 4)? as usize;
             let entry_size = u32le(&data, 8)? as usize;
             let table_offset = u32le(&data, 12)? as usize;
-            let offset = if num_entries > 0
-                && table_offset
-                    .checked_add(entry_size)
-                    .is_some_and(|end| end <= data.len())
-            {
-                match entry_size {
-                    4 => u64::from(u32le(&data, table_offset)?),
-                    8 => u64le(&data, table_offset)?,
+            let mut offsets = Vec::with_capacity(num_entries);
+            for index in 0..num_entries {
+                let entry_offset =
+                    table_offset
+                        .checked_add(index * entry_size)
+                        .ok_or(Error::UnexpectedEof {
+                            what: "CHM ResetTable entry",
+                        })?;
+                let value = match entry_size {
+                    4 => u64::from(u32le(&data, entry_offset)?),
+                    8 => u64le(&data, entry_offset)?,
                     other => return Err(invalid("CHM ResetTable entry size", other as u32)),
-                }
-            } else {
-                0
-            };
-            (uncomp_len, offset)
+                };
+                let value = usize::try_from(value).map_err(|_| Error::InvalidField {
+                    field: "CHM ResetTable offset",
+                    value: 0,
+                })?;
+                offsets.push(value);
+            }
+            (uncomp_len, Some(offsets))
         } else if let Some(span) = self.system_file(SPANINFO_NAME) {
             let data = self.read_section0(span)?;
             if data.len() != 8 {
@@ -459,27 +468,66 @@ impl Chm {
             if len == 0 {
                 return Err(invalid("CHM SpanInfo length", 0));
             }
-            (len, 0)
+            (len, None)
         } else {
             return Err(invalid("CHM ResetTable/SpanInfo", 0));
         };
 
         let content_data = self.read_section0(content)?;
-        let start = usize::try_from(start_offset).map_err(|_| Error::InvalidField {
-            field: "CHM content offset",
-            value: 0,
-        })?;
-        let compressed = content_data.get(start..).ok_or(Error::UnexpectedEof {
-            what: "CHM compressed content",
-        })?;
         let output_len = usize::try_from(uncomp_len).map_err(|_| Error::InvalidField {
             field: "CHM uncompressed length",
             value: 0,
         })?;
+        if output_len == 0 {
+            return Ok(Vec::new());
+        }
         let reset_frames = (reset_interval / LZX_FRAME_SIZE) as usize;
-        let mut decoder =
-            LzxDecoder::new(compressed, window_bits, reset_frames, output_len, false)?;
-        decoder.decode_folder()
+        match reset_offsets {
+            Some(offsets) if offsets.len() > 1 => {
+                let step = reset_frames.max(1);
+                let chunk_limit = (reset_frames * LZX_FRAME_SIZE as usize).max(1);
+                let mut out = Vec::with_capacity(output_len);
+                let mut remaining = output_len;
+                let mut index = 0usize;
+                while remaining > 0 {
+                    let start = offsets.get(index).copied().ok_or(Error::UnexpectedEof {
+                        what: "CHM ResetTable chunk",
+                    })?;
+                    let end_index = (index + step).min(offsets.len() - 1);
+                    let end = offsets[end_index].min(content_data.len());
+                    if start >= end {
+                        return Err(invalid("CHM ResetTable chunk", start as u32));
+                    }
+                    let chunk_output = remaining.min(chunk_limit);
+                    let mut decoder = LzxDecoder::new(
+                        &content_data[start..end],
+                        window_bits,
+                        0,
+                        chunk_output,
+                        false,
+                    )?;
+                    let decoded = decoder.decode_folder()?;
+                    if decoded.len() != chunk_output {
+                        return Err(invalid("CHM LZX chunk length", decoded.len() as u32));
+                    }
+                    out.extend_from_slice(&decoded);
+                    remaining -= chunk_output;
+                    index += step;
+                }
+                Ok(out)
+            }
+            other => {
+                let start = other
+                    .and_then(|offsets| offsets.first().copied())
+                    .unwrap_or(0);
+                let compressed = content_data.get(start..).ok_or(Error::UnexpectedEof {
+                    what: "CHM compressed content",
+                })?;
+                let mut decoder =
+                    LzxDecoder::new(compressed, window_bits, reset_frames, output_len, false)?;
+                decoder.decode_folder()
+            }
+        }
     }
 
     fn extract_entry(&self, file: &ChmFile, cache: &mut Option<Vec<u8>>) -> Result<Vec<u8>> {
