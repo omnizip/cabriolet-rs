@@ -12,14 +12,17 @@ pub mod detect;
 pub mod error;
 pub mod hlp;
 pub mod huffman;
+pub mod installshield;
 pub mod kwaj;
 pub mod lit;
 pub mod lzss;
+mod md5;
 pub mod oab;
 pub mod szdd;
 
 pub use cab::{Cabinet, File, Folder};
 pub use detect::{detect_bytes, detect_path, Format};
 pub use error::{Error, Result};
+pub use installshield::InstallShieldCabinet;
 pub use kwaj::KwajHeader;
 pub use szdd::SzddHeader;
