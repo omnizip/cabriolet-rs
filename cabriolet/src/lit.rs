@@ -221,6 +221,19 @@ impl Lit {
             return Err(invalid("LIT version", version));
         }
         let num_pieces = u32le(&data, 16)? as usize;
+        // Bound the piece table by the data actually available before
+        // reserving: a crafted header count must not allocate gigabytes.
+        if num_pieces > 1024 {
+            return Err(invalid("LIT piece count", num_pieces as u32));
+        }
+        if 40usize
+            .checked_add(num_pieces.saturating_mul(16))
+            .map_or(true, |end| end > data.len())
+        {
+            return Err(Error::UnexpectedEof {
+                what: "LIT piece table",
+            });
+        }
         let mut header_guid = [0u8; 16];
         header_guid.copy_from_slice(&data[24..40]);
 
@@ -271,7 +284,7 @@ impl Lit {
             drm_level: 0,
             data,
         };
-        lit.parse_sections();
+        lit.parse_sections()?;
         lit.parse_manifest();
         Ok(lit)
     }
@@ -335,9 +348,9 @@ impl Lit {
         names
     }
 
-    fn parse_sections(&mut self) {
+    fn parse_sections(&mut self) -> Result<()> {
         let Some(dir) = self.directory.clone() else {
-            return;
+            return Ok(());
         };
         let mut ids: Vec<usize> = dir
             .entries
@@ -348,9 +361,12 @@ impl Lit {
         ids.sort_unstable();
         ids.dedup();
         if ids.is_empty() {
-            return;
+            return Ok(());
         }
         let max_id = *ids.last().unwrap_or(&0);
+        if max_id > 4096 {
+            return Err(invalid("LIT section id", max_id as u32));
+        }
         let names = self.section_names();
         let mut sections: Vec<Option<LitSection>> = (0..=max_id).map(|_| None).collect();
         for &id in &ids {
@@ -400,6 +416,7 @@ impl Lit {
             sections[id] = Some(section);
         }
         self.sections = sections;
+        Ok(())
     }
 
     fn parse_manifest(&mut self) {
@@ -711,6 +728,9 @@ fn parse_directory(piece: &[u8]) -> Result<LitDirectory> {
     let chunk_size_usize = chunk_size as usize;
     if chunk_size_usize == 0 {
         return Ok(directory);
+    }
+    if chunk_size_usize > 16 * 1024 * 1024 {
+        return Err(invalid("LIT directory chunk size", chunk_size));
     }
     for chunk_idx in 0..num_chunks as usize {
         let start = 32 + chunk_idx * chunk_size_usize;
