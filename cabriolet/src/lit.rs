@@ -10,6 +10,8 @@
 //! DES-encrypted (DRM) sections are recognised and reported as
 //! unsupported.
 
+pub mod writer;
+
 use crate::error::{Error, Result};
 
 /// LIT signature.

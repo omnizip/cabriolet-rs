@@ -7,6 +7,8 @@
 //! section-1 files live in an LZX-compressed content stream described by
 //! `ControlData` and a `ResetTable` (or `SpanInfo`).
 
+pub mod writer;
+
 use crate::cab::lzx::LzxDecoder;
 use crate::error::{Error, Result};
 
