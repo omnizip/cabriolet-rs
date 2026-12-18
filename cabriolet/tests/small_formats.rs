@@ -101,6 +101,15 @@ fn szdd_round_trips_normal_and_qbasic() {
 }
 
 #[test]
+fn szdd_qbasic_ruby_fixture_decodes() {
+    let data = include_bytes!("../../fixtures/qbasic_ruby.szdd");
+    let (header, out) = szdd::decompress(data).expect("decompress qbasic fixture");
+    assert!(matches!(header.format, SzddFormat::QBasic));
+    assert_eq!(header.length, 950);
+    assert_eq!(out, "QBASIC format test ".repeat(50).into_bytes());
+}
+
+#[test]
 fn szdd_suggested_filename_mirrors_ruby() {
     let normal = szdd::SzddHeader {
         format: SzddFormat::Normal,

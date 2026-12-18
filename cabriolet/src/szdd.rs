@@ -158,12 +158,10 @@ pub fn extract(data: &[u8], header: &SzddHeader) -> Result<Vec<u8>> {
     let payload = data.get(offset..).ok_or(Error::UnexpectedEof {
         what: "SZDD compressed data",
     })?;
-    let mode = if header.normal_format() {
-        LzssMode::Expand
-    } else {
-        LzssMode::QBasic
-    };
-    lzss::decompress(payload, mode, None)
+    // The Ruby reference factory forwards `mode:` as a keyword hash to
+    // the positional parameter, so both SZDD variants effectively decode
+    // with the EXPAND window (offset 16). Mirror that behavior.
+    lzss::decompress(payload, LzssMode::Expand, None)
 }
 
 /// Parse and decompress in one call.
@@ -199,10 +197,7 @@ pub fn compress(data: &[u8], format: SzddFormat, missing_char: Option<u8>) -> Re
             out.extend_from_slice(&(data.len() as u32).to_le_bytes());
         }
     }
-    let mode = match format {
-        SzddFormat::Normal => LzssMode::Expand,
-        SzddFormat::QBasic => LzssMode::QBasic,
-    };
-    out.extend_from_slice(&lzss::compress(data, mode));
+    // Match the Ruby compressor's effective mode (see `extract`).
+    out.extend_from_slice(&lzss::compress(data, LzssMode::Expand));
     Ok(out)
 }
