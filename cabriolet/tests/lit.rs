@@ -182,6 +182,16 @@ fn lzx_section_decodes_and_slices_files() {
 const RUBY_GENERATED: &[u8] = include_bytes!("../../fixtures/lit_ruby_compressor.lit");
 
 #[test]
+fn rejects_huge_piece_count_without_allocating() {
+    let mut data = RUBY_GENERATED.to_vec();
+    data[16..20].copy_from_slice(&0xF500_0005u32.to_le_bytes());
+    assert!(Lit::parse(data).is_err());
+    let mut data = RUBY_GENERATED.to_vec();
+    data[16..20].copy_from_slice(&6u32.to_le_bytes());
+    assert!(Lit::parse(data).is_err());
+}
+
+#[test]
 fn parses_ruby_compressor_output() {
     let lit = Lit::parse(RUBY_GENERATED.to_vec()).expect("parse ruby-compressed LIT");
     assert_eq!(lit.content_offset, 9084);

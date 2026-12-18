@@ -312,6 +312,9 @@ impl Chm {
 
     fn read_file_entries(&mut self) -> Result<()> {
         let count = (self.last_pmgl - self.first_pmgl + 1) as usize;
+        if count > 100_000 {
+            return Err(invalid("CHM PMGL chunk count", count as u32));
+        }
         let start = self
             .dir_offset
             .checked_add((self.first_pmgl as usize).saturating_mul(self.chunk_size))
@@ -439,7 +442,7 @@ impl Chm {
             let num_entries = u32le(&data, 4)? as usize;
             let entry_size = u32le(&data, 8)? as usize;
             let table_offset = u32le(&data, 12)? as usize;
-            let mut offsets = Vec::with_capacity(num_entries);
+            let mut offsets = Vec::with_capacity(num_entries.min(data.len()));
             for index in 0..num_entries {
                 let entry_offset =
                     table_offset
