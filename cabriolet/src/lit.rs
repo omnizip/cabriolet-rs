@@ -111,6 +111,19 @@ impl LitManifest {
     }
 }
 
+/// Listing information for one LIT directory file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LitFileInfo {
+    pub internal_name: String,
+    pub section: u32,
+    pub offset: u64,
+    pub size: u64,
+    /// Original name from the manifest, when a mapping exists.
+    pub original_name: Option<String>,
+    /// Content type from the manifest, when a mapping exists.
+    pub content_type: Option<String>,
+}
+
 /// Parsed LIT file.
 #[derive(Debug, Clone)]
 pub struct Lit {
@@ -156,7 +169,7 @@ fn read_encint(data: &[u8], pos: &mut usize, end: usize) -> Option<u64> {
     let mut value = 0u64;
     let mut bytes_read = 0usize;
     loop {
-        if *pos >= end || bytes_read >= end - *pos {
+        if *pos >= end {
             return None;
         }
         let byte = data[*pos];
@@ -408,8 +421,218 @@ impl Lit {
         self.directory.as_ref()?.find(name)
     }
 
-    /// Extract a file by internal name. Section-0 files are returned
-    /// verbatim; encrypted sections are rejected as unsupported.
+    /// List directory entries, optionally resolving manifest original
+    /// names and content types (mirrors the Ruby `list_files` helper).
+    #[must_use]
+    pub fn list_files(&self, use_manifest: bool) -> Vec<LitFileInfo> {
+        let Some(dir) = &self.directory else {
+            return Vec::new();
+        };
+        dir.entries
+            .iter()
+            .filter(|e| e.name != "/" && !e.name.is_empty())
+            .map(|e| {
+                let mapping = if use_manifest {
+                    self.manifest
+                        .as_ref()
+                        .and_then(|m| m.find_by_internal(&e.name))
+                } else {
+                    None
+                };
+                LitFileInfo {
+                    internal_name: e.name.clone(),
+                    section: e.section,
+                    offset: e.offset,
+                    size: e.size,
+                    original_name: mapping.map(|m| m.original_name.clone()),
+                    content_type: mapping.map(|m| m.content_type.clone()),
+                }
+            })
+            .collect()
+    }
+
+    /// Decode and return a section's full uncompressed stream.
+    ///
+    /// Section 0 returns everything after `content_offset`. Non-zero
+    /// sections apply their transform chain; DES-encrypted sections are
+    /// rejected as unsupported. LZX sections are split at the ResetTable
+    /// reset points, each chunk decoded as an independent LZX stream whose
+    /// output is `min(remaining, reset_interval)` bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unsupported`] for DRM sections and structure errors for
+    /// missing or malformed section metadata.
+    pub fn section_data(&self, section_id: usize) -> Result<Vec<u8>> {
+        if section_id == 0 {
+            let start = usize::try_from(self.content_offset).unwrap_or(usize::MAX);
+            return self
+                .data
+                .get(start..)
+                .map(<[u8]>::to_vec)
+                .ok_or(Error::UnexpectedEof {
+                    what: "LIT section 0 content",
+                });
+        }
+        let section = self
+            .sections
+            .get(section_id)
+            .and_then(Option::as_ref)
+            .ok_or(Error::OutOfRange {
+                kind: "LIT section",
+                index: section_id,
+                count: self.sections.len(),
+            })?;
+        if section.encrypted {
+            return Err(Error::Unsupported {
+                what: format!(
+                    "DES-encrypted LIT section {} (DRM level {})",
+                    section.name, self.drm_level
+                ),
+            });
+        }
+        if section.compressed {
+            return self.decode_lzx_section(section);
+        }
+        let dir = self.directory.as_ref().ok_or(Error::InvalidField {
+            field: "LIT directory",
+            value: 0,
+        })?;
+        let content_path = format!("::DataSpace/Storage/{}/Content", section.name);
+        let entry = dir.find(&content_path).ok_or_else(|| Error::Unsupported {
+            what: format!("LIT section {} transform chain", section.name),
+        })?;
+        self.entry_bytes(entry)
+    }
+
+    fn decode_lzx_section(&self, section: &LitSection) -> Result<Vec<u8>> {
+        let dir = self.directory.as_ref().ok_or(Error::InvalidField {
+            field: "LIT directory",
+            value: 0,
+        })?;
+        let control_path = format!("::DataSpace/Storage/{}/ControlData", section.name);
+        let control_entry = dir.find(&control_path).ok_or(Error::InvalidField {
+            field: "LIT LZX ControlData",
+            value: 0,
+        })?;
+        let control = self.entry_bytes(control_entry)?;
+        let window_bits = decode_lzx_control(&control)?;
+
+        let content_path = format!("::DataSpace/Storage/{}/Content", section.name);
+        let content_entry = dir.find(&content_path).ok_or(Error::InvalidField {
+            field: "LIT LZX Content",
+            value: 0,
+        })?;
+        let mut compressed = self.entry_bytes(content_entry)?;
+        if compressed.is_empty() && section.name == "MSCompressed" {
+            compressed = self.read_section_data_from_file(section)?;
+        }
+
+        let uncompressed_length =
+            usize::try_from(section.uncompressed_length).map_err(|_| Error::InvalidField {
+                field: "LIT section uncompressed length",
+                value: 0,
+            })?;
+        if uncompressed_length == 0 {
+            return Ok(Vec::new());
+        }
+        let reset_interval = section.reset_interval as usize;
+        let mut points = Vec::with_capacity(section.reset_table.len() + 1);
+        points.push(0usize);
+        for &point in &section.reset_table {
+            points.push(point as usize);
+        }
+        let mut out = Vec::with_capacity(uncompressed_length);
+        let mut remaining = uncompressed_length;
+        for (idx, &start) in points.iter().enumerate() {
+            let end = points
+                .get(idx + 1)
+                .copied()
+                .unwrap_or(compressed.len())
+                .min(compressed.len());
+            if start > end || start >= compressed.len() {
+                return Err(Error::InvalidField {
+                    field: "LIT reset point",
+                    value: start as u32,
+                });
+            }
+            let chunk_output = if reset_interval > 0 {
+                remaining.min(reset_interval)
+            } else {
+                remaining
+            };
+            if chunk_output == 0 {
+                break;
+            }
+            let mut decoder = crate::cab::lzx::LzxDecoder::new(
+                &compressed[start..end],
+                window_bits,
+                0,
+                chunk_output,
+                false,
+            )?;
+            let data = decoder.decode_folder()?;
+            if data.len() != chunk_output {
+                return Err(Error::InvalidField {
+                    field: "LIT LZX decoded length",
+                    value: data.len() as u32,
+                });
+            }
+            out.extend_from_slice(&data);
+            remaining = remaining.saturating_sub(chunk_output);
+            if remaining == 0 {
+                break;
+            }
+        }
+        if out.len() != uncompressed_length {
+            return Err(Error::InvalidField {
+                field: "LIT section decoded length",
+                value: out.len() as u32,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Ruby fallback for sections whose `/Content` entry is empty
+    /// (`read_section_data_from_file`): the section stream starts after
+    /// the section-0 data and extends to the furthest entry end of this
+    /// section.
+    fn read_section_data_from_file(&self, section: &LitSection) -> Result<Vec<u8>> {
+        let Some(dir) = &self.directory else {
+            return Ok(Vec::new());
+        };
+        let section_id = section.id;
+        let max_end = |entries: &mut dyn Iterator<Item = &LitDirectoryEntry>| -> u64 {
+            entries.map(|e| e.offset + e.size).max().unwrap_or(0)
+        };
+        let section_0_end = max_end(&mut dir.entries.iter().filter(|e| {
+            e.section == 0
+                && !e.name.starts_with("::DataSpace")
+                && !e.name.ends_with('/')
+                && !e.name.starts_with("/DRM")
+        }));
+        let section_end = max_end(
+            &mut dir
+                .entries
+                .iter()
+                .filter(|e| e.section as usize == section_id),
+        );
+        let start = usize::try_from(self.content_offset.saturating_add(section_0_end))
+            .unwrap_or(usize::MAX);
+        let len = usize::try_from(section_end).unwrap_or(0);
+        self.data
+            .get(start..start.saturating_add(len))
+            .map(<[u8]>::to_vec)
+            .ok_or(Error::UnexpectedEof {
+                what: "LIT section content",
+            })
+    }
+
+    /// Extract a file by internal name.
+    ///
+    /// Section-0 files are returned verbatim; non-zero sections decode
+    /// their transform chain (unencrypted LZX supported). DRM-encrypted
+    /// sections are rejected as unsupported.
     ///
     /// # Errors
     ///
@@ -437,9 +660,34 @@ impl Lit {
                 ),
             });
         }
-        Err(Error::Unsupported {
-            what: format!("LIT section {} transform chain", section.name),
-        })
+        if !section.compressed {
+            let content_path = format!("::DataSpace/Storage/{}/Content", section.name);
+            if self.find(&content_path).is_none() {
+                return Err(Error::Unsupported {
+                    what: format!("LIT section {} transform chain", section.name),
+                });
+            }
+        }
+        let data = self.section_data(entry.section as usize)?;
+        let start = usize::try_from(entry.offset).map_err(|_| Error::InvalidField {
+            field: "LIT entry offset",
+            value: 0,
+        })?;
+        let len = usize::try_from(entry.size).map_err(|_| Error::InvalidField {
+            field: "LIT entry size",
+            value: 0,
+        })?;
+        let end = start.checked_add(len).ok_or(Error::InvalidField {
+            field: "LIT entry size",
+            value: 0,
+        })?;
+        data.get(start..end)
+            .map(<[u8]>::to_vec)
+            .ok_or(Error::OutOfRange {
+                kind: "LIT section range",
+                index: end,
+                count: data.len(),
+            })
     }
 }
 
@@ -466,8 +714,20 @@ fn parse_directory(piece: &[u8]) -> Result<LitDirectory> {
     }
     for chunk_idx in 0..num_chunks as usize {
         let start = 32 + chunk_idx * chunk_size_usize;
-        let Some(chunk) = piece.get(start..start + chunk_size_usize) else {
+        if start >= piece.len() {
             break;
+        }
+        let end = (start + chunk_size_usize).min(piece.len());
+        let mut padded;
+        let chunk: &[u8] = if end - start < chunk_size_usize {
+            // The Ruby LIT compressor's directory piece is short by the
+            // 32-byte IFCM header (piece size == chunk_size); pad the
+            // final chunk with zeros so its entries still parse.
+            padded = vec![0u8; chunk_size_usize];
+            padded[..end - start].copy_from_slice(&piece[start..end]);
+            &padded
+        } else {
+            &piece[start..end]
         };
         if chunk.len() < 48 {
             continue;
@@ -514,6 +774,16 @@ fn sec_u32(value: u64) -> u32 {
 }
 
 fn parse_lzx_control(data: &[u8]) -> Option<u32> {
+    decode_lzx_control(data).ok()
+}
+
+fn decode_lzx_control(data: &[u8]) -> Result<u32> {
+    if data.len() < 32 {
+        return Err(Error::InvalidField {
+            field: "LIT LZX ControlData size",
+            value: data.len() as u32,
+        });
+    }
     // Some sections carry a 16-byte preamble before the 32-byte
     // LZXControlData (num_dwords, LZXC, constant, window_size_code, …).
     let base = if data.len() >= 8 && data[4..8] == TAG_LZXC.to_le_bytes() {
@@ -521,16 +791,31 @@ fn parse_lzx_control(data: &[u8]) -> Option<u32> {
     } else if data.len() >= 24 && data[20..24] == TAG_LZXC.to_le_bytes() {
         16
     } else {
-        return None;
+        return Err(Error::InvalidField {
+            field: "LIT LZXC tag",
+            value: 0,
+        });
     };
-    let code = u32::from_le_bytes(data.get(base + 12..base + 16)?.try_into().ok()?);
+    let code = u32::from_le_bytes(
+        data.get(base + 12..base + 16)
+            .and_then(|b| b.try_into().ok())
+            .ok_or(Error::UnexpectedEof {
+                what: "LIT LZX window size code",
+            })?,
+    );
     let mut window_size = 15u32;
     let mut code = code;
     while code > 0 {
         code >>= 1;
         window_size += 1;
     }
-    Some(window_size)
+    if !(15..=21).contains(&window_size) {
+        return Err(Error::InvalidField {
+            field: "LIT LZX window size",
+            value: window_size,
+        });
+    }
+    Ok(window_size)
 }
 
 fn parse_reset_table(data: &[u8], section: &mut LitSection) {
