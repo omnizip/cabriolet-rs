@@ -742,3 +742,136 @@ impl<'a> LzxDecoder<'a> {
         e8_buf
     }
 }
+
+/// Compress `input` into an LZX stream, byte-for-byte identical to the
+/// Ruby `Compressors::LZX` reference.
+///
+/// The reference encoder emits uncompressed (verbatim raw) frames only:
+/// a one-bit Intel header, then one uncompressed block per 32 KiB frame
+/// carrying the R0/R1/R2 offset registers (all 1) and the raw bytes.
+#[must_use]
+pub fn compress(input: &[u8]) -> Vec<u8> {
+    if input.is_empty() {
+        return Vec::new();
+    }
+    let mut writer = MsbBitWriter::new();
+    writer.write_bits(0, 1); // Intel header: no E8 transform
+    for chunk in input.chunks(FRAME_SIZE) {
+        let block_length = chunk.len();
+        writer.write_bits(BLOCKTYPE_UNCOMPRESSED, 3);
+        writer.write_bits(((block_length >> 8) & 0xFFFF) as u32, 16);
+        writer.write_bits((block_length & 0xFF) as u32, 8);
+        writer.byte_align();
+        for register in [1u32, 1, 1] {
+            for byte in register.to_le_bytes() {
+                writer.raw_byte(byte);
+            }
+        }
+        for &byte in chunk {
+            writer.raw_byte(byte);
+        }
+    }
+    writer.flush();
+    writer.out
+}
+
+/// Encode one uncompressed LZX block for a continuous folder stream.
+///
+/// `first` writes the stream's single Intel header bit (so the first
+/// block starts a valid stream); `last` suppresses the 16-bit odd-length
+/// padding byte between blocks.
+#[must_use]
+pub fn compress_block(chunk: &[u8], first: bool, last: bool) -> Vec<u8> {
+    let mut writer = MsbBitWriter::new();
+    if first {
+        writer.write_bits(0, 1);
+    }
+    let block_length = chunk.len();
+    writer.write_bits(BLOCKTYPE_UNCOMPRESSED, 3);
+    writer.write_bits(((block_length >> 8) & 0xFFFF) as u32, 16);
+    writer.write_bits((block_length & 0xFF) as u32, 8);
+    writer.byte_align();
+    for register in [1u32, 1, 1] {
+        for byte in register.to_le_bytes() {
+            writer.raw_byte(byte);
+        }
+    }
+    for &byte in chunk {
+        writer.raw_byte(byte);
+    }
+    if !last && chunk.len() % 2 == 1 {
+        writer.raw_byte(0);
+    }
+    writer.flush();
+    writer.out
+}
+
+struct MsbBitWriter {
+    out: Vec<u8>,
+    buffer: u64,
+    bits: u32,
+}
+
+impl MsbBitWriter {
+    fn new() -> Self {
+        Self {
+            out: Vec::new(),
+            buffer: 0,
+            bits: 0,
+        }
+    }
+
+    fn write_bits(&mut self, value: u32, num_bits: u32) {
+        let mask = if num_bits >= 32 {
+            u32::MAX
+        } else {
+            (1u32 << num_bits) - 1
+        };
+        self.buffer = (self.buffer << num_bits) | u64::from(value & mask);
+        self.bits += num_bits;
+        while self.bits >= 16 {
+            self.bits -= 16;
+            let word = ((self.buffer >> self.bits) & 0xFFFF) as u16;
+            self.out.push((word & 0xFF) as u8);
+            self.out.push((word >> 8) as u8);
+        }
+        self.buffer &= if self.bits == 0 {
+            0
+        } else {
+            (1u64 << self.bits) - 1
+        };
+    }
+
+    fn byte_align(&mut self) {
+        if self.bits == 0 {
+            return;
+        }
+        let padding = (16 - self.bits) % 16;
+        if padding > 0 {
+            self.write_bits(0, padding);
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.bits == 0 {
+            return;
+        }
+        let padding = (16 - self.bits) % 16;
+        self.buffer <<= padding;
+        self.bits += padding;
+        if self.bits == 16 {
+            let word = (self.buffer & 0xFFFF) as u16;
+            self.out.push((word & 0xFF) as u8);
+            self.out.push((word >> 8) as u8);
+        }
+        self.buffer = 0;
+        self.bits = 0;
+    }
+
+    fn raw_byte(&mut self, byte: u8) {
+        if self.bits > 0 {
+            self.flush();
+        }
+        self.out.push(byte);
+    }
+}

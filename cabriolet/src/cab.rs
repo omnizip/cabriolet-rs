@@ -5,6 +5,7 @@ pub mod mszip;
 pub mod parser;
 pub mod quantum;
 pub mod structures;
+pub mod writer;
 
 pub use parser::Cabinet;
 pub use structures::{
