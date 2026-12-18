@@ -17,8 +17,12 @@ pub mod kwaj;
 pub mod lit;
 pub mod lzss;
 mod md5;
+pub mod modifier;
 pub mod oab;
+pub mod repairer;
+pub mod streaming;
 pub mod szdd;
+pub mod validator;
 
 pub use cab::{Cabinet, File, Folder};
 pub use detect::{detect_bytes, detect_path, Format};

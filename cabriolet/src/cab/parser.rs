@@ -563,6 +563,50 @@ impl Cabinet {
             .collect()
     }
 
+    /// Verify the CFDATA checksums of every folder (checksum 0 means
+    /// "not present" and is skipped, mirroring the Ruby BlockReader).
+    ///
+    /// # Errors
+    ///
+    /// Returns a parse error for the first mismatching block or a
+    /// structure error when the block framing is truncated.
+    pub fn verify_checksums(&self) -> Result<()> {
+        for folder_index in 0..self.folders.len() {
+            let folder = &self.folders[folder_index];
+            let mut offset = folder.data_start as usize;
+            for _ in 0..folder.data_blocks {
+                let header = self.data.get(offset..offset + structures::CFDATA_SIZE);
+                let Some(header) = header else {
+                    return Err(Error::UnexpectedEof {
+                        what: "CFDATA header",
+                    });
+                };
+                let checksum = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+                let header_field = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+                let compressed_size = u16::from_le_bytes([header[4], header[5]]) as usize;
+                let payload_start = offset + structures::CFDATA_SIZE + usize::from(self.data_resv);
+                let payload = self
+                    .data
+                    .get(payload_start..payload_start + compressed_size)
+                    .ok_or(Error::UnexpectedEof {
+                        what: "CFDATA payload",
+                    })?;
+                if checksum != 0 {
+                    let data_cksum = super::writer::cab_checksum(payload, 0);
+                    let expected =
+                        super::writer::cab_checksum(&header_field.to_le_bytes(), data_cksum);
+                    if expected != checksum {
+                        return Err(Error::Parse(format!(
+                            "Block checksum mismatch in folder {folder_index}"
+                        )));
+                    }
+                }
+                offset = payload_start + compressed_size;
+            }
+        }
+        Ok(())
+    }
+
     /// Ruby `append`: link `next` onto the end of this cabinet.
     ///
     /// Ruby never populates the folder merge markers, so the merge is a
