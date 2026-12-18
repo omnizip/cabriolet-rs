@@ -128,3 +128,92 @@ fn lit_rejects_non_lit() {
     assert!(Lit::parse(b"not a lit file".to_vec()).is_err());
     assert!(Lit::parse(Vec::new()).is_err());
 }
+
+const LZX_FIXTURE: &[u8] = include_bytes!("../../fixtures/lit_lzx.lit");
+
+fn lzx_fixture_content() -> Vec<u8> {
+    let mut text = String::new();
+    let mut i = 0;
+    while text.len() < 74_000 {
+        text.push_str(&format!(
+            "Line {i:04}: The quick brown fox jumps over the lazy dog.\n"
+        ));
+        i += 1;
+    }
+    text.into_bytes()[..74_000].to_vec()
+}
+
+#[test]
+fn lzx_section_metadata_parses() {
+    let lit = Lit::parse(LZX_FIXTURE.to_vec()).expect("parse lzx fixture");
+    let dir = lit.directory.as_ref().expect("directory");
+    assert_eq!(dir.entries.len(), 9);
+    let section = lit.sections[1].as_ref().expect("MSCompressed section");
+    assert_eq!(section.name, "MSCompressed");
+    assert!(section.compressed);
+    assert!(!section.encrypted);
+    assert_eq!(section.transforms, vec![GUID_LZXCOMPRESS.to_string()]);
+    assert_eq!(section.window_size, Some(15));
+    assert_eq!(section.uncompressed_length, 74_000);
+    assert_eq!(section.compressed_length, 74_048);
+    assert_eq!(section.reset_interval, 32_768);
+    assert_eq!(section.reset_table, vec![32_784, 65_568]);
+    assert_eq!(lit.drm_level, 0);
+}
+
+#[test]
+fn lzx_section_decodes_and_slices_files() {
+    let lit = Lit::parse(LZX_FIXTURE.to_vec()).expect("parse lzx fixture");
+    let expected = lzx_fixture_content();
+    assert_eq!(lit.section_data(1).expect("section data"), expected);
+
+    assert_eq!(lit.extract_file("/data/book/text").expect("text"), expected);
+    assert_eq!(
+        lit.extract_file("/data/book/excerpt").expect("excerpt"),
+        expected[100..600].to_vec()
+    );
+    assert_eq!(
+        lit.extract_file("/data/readme.txt").expect("readme"),
+        b"plain section-0 readme\n"
+    );
+    assert!(lit.extract_file("/missing").is_err());
+}
+
+const RUBY_GENERATED: &[u8] = include_bytes!("../../fixtures/lit_ruby_compressor.lit");
+
+#[test]
+fn parses_ruby_compressor_output() {
+    let lit = Lit::parse(RUBY_GENERATED.to_vec()).expect("parse ruby-compressed LIT");
+    assert_eq!(lit.content_offset, 9084);
+    let dir = lit.directory.as_ref().expect("directory");
+    let named: Vec<_> = dir.entries.iter().filter(|e| !e.name.is_empty()).collect();
+    assert_eq!(named.len(), 4);
+    assert_eq!(named[0].name, "a.txt");
+    assert_eq!(named[1].name, "sub/b.txt");
+    assert_eq!(lit.extract_file("a.txt").unwrap(), b"hello LIT world");
+    assert_eq!(lit.extract_file("sub/b.txt").unwrap(), b"second LIT file\n");
+}
+
+#[test]
+fn list_files_exposes_manifest_names() {
+    let lit = Lit::parse(LZX_FIXTURE.to_vec()).expect("parse lzx fixture");
+    let listed = lit.list_files(true);
+    assert_eq!(listed.len(), 9);
+    let text = listed
+        .iter()
+        .find(|f| f.internal_name == "/data/book/text")
+        .expect("text entry");
+    assert_eq!(text.section, 1);
+    assert_eq!(text.offset, 0);
+    assert_eq!(text.size, 74_000);
+    assert_eq!(text.original_name.as_deref(), Some("text.txt"));
+    assert_eq!(text.content_type.as_deref(), Some("text/plain"));
+
+    let plain = lit.list_files(false);
+    let text_plain = plain
+        .iter()
+        .find(|f| f.internal_name == "/data/book/text")
+        .expect("text entry");
+    assert_eq!(text_plain.original_name, None);
+    assert_eq!(text_plain.content_type, None);
+}
