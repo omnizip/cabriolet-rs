@@ -33,6 +33,10 @@ pub enum Error {
     #[error("unsupported: {what}")]
     Unsupported { what: String },
 
+    /// A structure is malformed or fails validation.
+    #[error("{0}")]
+    Parse(String),
+
     /// Filesystem access failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),
