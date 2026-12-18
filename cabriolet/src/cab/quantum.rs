@@ -389,3 +389,397 @@ impl<'a> QuantumDecoder<'a> {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Quantum compressor (port of `cabriolet/compressors/quantum.rb`)
+// ---------------------------------------------------------------------------
+
+const Q_FRAME_SIZE: usize = 32_768;
+const Q_MIN_MATCH: usize = 3;
+const Q_MAX_MATCH: usize = 259;
+const Q_POSITION_BASE: [usize; 42] = [
+    0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536,
+    2048, 3072, 4096, 6144, 8192, 12_288, 16_384, 24_576, 32_768, 49_152, 65_536, 98_304, 131_072,
+    196_608, 262_144, 393_216, 524_288, 786_432, 1_048_576, 1_572_864,
+];
+const Q_EXTRA_BITS: [usize; 42] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
+    13, 14, 14, 15, 15, 16, 16, 17, 17, 18, 18, 19, 19,
+];
+const Q_LENGTH_BASE: [usize; 27] = [
+    0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 14, 18, 22, 26, 30, 38, 46, 54, 62, 78, 94, 110, 126, 158, 190,
+    222, 254,
+];
+const Q_LENGTH_EXTRA: [usize; 27] = [
+    0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+];
+
+#[derive(Clone, Copy)]
+struct QSymbol {
+    sym: usize,
+    cumfreq: i32,
+}
+
+#[derive(Clone)]
+struct QModel {
+    syms: Vec<QSymbol>,
+    entries: usize,
+    shiftsleft: i32,
+}
+
+impl QModel {
+    fn new(start: usize, len: usize) -> Self {
+        let syms = (0..=len)
+            .map(|i| QSymbol {
+                sym: start + i,
+                cumfreq: (len - i) as i32,
+            })
+            .collect();
+        Self {
+            syms,
+            entries: len,
+            shiftsleft: 4,
+        }
+    }
+}
+
+struct QuantumBitWriter {
+    out: Vec<u8>,
+    buffer: u64,
+    bits: u32,
+}
+
+impl QuantumBitWriter {
+    fn new() -> Self {
+        Self {
+            out: Vec::new(),
+            buffer: 0,
+            bits: 0,
+        }
+    }
+
+    fn write_bits_msb(&mut self, value: u32, num_bits: u32) {
+        let mask = if num_bits >= 32 {
+            u32::MAX
+        } else {
+            (1u32 << num_bits) - 1
+        };
+        self.buffer = (self.buffer << num_bits) | u64::from(value & mask);
+        self.bits += num_bits;
+        while self.bits >= 16 {
+            self.bits -= 16;
+            let word = ((self.buffer >> self.bits) & 0xFFFF) as u16;
+            self.out.push((word >> 8) as u8);
+            self.out.push((word & 0xFF) as u8);
+        }
+        self.buffer &= if self.bits == 0 {
+            0
+        } else {
+            (1u64 << self.bits) - 1
+        };
+    }
+
+    fn flush_msb(&mut self) {
+        if self.bits == 0 {
+            return;
+        }
+        let padding = (16 - self.bits) % 16;
+        self.buffer <<= padding;
+        self.bits += padding;
+        if self.bits == 16 {
+            let word = (self.buffer & 0xFFFF) as u16;
+            self.out.push((word >> 8) as u8);
+            self.out.push((word & 0xFF) as u8);
+        }
+        self.buffer = 0;
+        self.bits = 0;
+    }
+
+    fn write_byte(&mut self, byte: u8) {
+        self.out.push(byte);
+    }
+}
+
+struct QuantumEncoder {
+    window_bits: u32,
+    window_size: usize,
+    writer: QuantumBitWriter,
+    model0: QModel,
+    model1: QModel,
+    model2: QModel,
+    model3: QModel,
+    model4: QModel,
+    model5: QModel,
+    model6: QModel,
+    model6len: QModel,
+    model7: QModel,
+    h: i32,
+    l: i32,
+    underflow_bits: i32,
+}
+
+/// Compress `input` into a Quantum stream, byte-for-byte identical to
+/// the Ruby `Compressors::Quantum` reference.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidField`] when `window_bits` is outside 10..=21.
+pub fn compress(input: &[u8], window_bits: u32) -> Result<Vec<u8>> {
+    if !(10..=21).contains(&window_bits) {
+        return Err(Error::InvalidField {
+            field: "Quantum window_bits",
+            value: window_bits,
+        });
+    }
+    let mut encoder = QuantumEncoder::new(window_bits);
+    let mut offset = 0usize;
+    while offset < input.len() {
+        let end = (offset + Q_FRAME_SIZE).min(input.len());
+        let frame = &input[offset..end];
+        encoder.compress_frame(frame);
+        encoder.writer.flush_msb();
+        encoder.writer.write_byte(0xFF);
+        encoder.reset_models();
+        let frame_len = frame.len();
+        offset = end;
+        if frame_len < Q_FRAME_SIZE {
+            break;
+        }
+    }
+    Ok(encoder.writer.out)
+}
+
+impl QuantumEncoder {
+    fn new(window_bits: u32) -> Self {
+        let mut encoder = Self {
+            window_bits,
+            window_size: 1usize << window_bits,
+            writer: QuantumBitWriter::new(),
+            model0: QModel::new(0, 0),
+            model1: QModel::new(0, 0),
+            model2: QModel::new(0, 0),
+            model3: QModel::new(0, 0),
+            model4: QModel::new(0, 0),
+            model5: QModel::new(0, 0),
+            model6: QModel::new(0, 0),
+            model6len: QModel::new(0, 0),
+            model7: QModel::new(0, 0),
+            h: 0,
+            l: 0,
+            underflow_bits: 0,
+        };
+        encoder.reset_models();
+        encoder
+    }
+
+    fn reset_models(&mut self) {
+        let i = (self.window_bits * 2) as usize;
+        self.model0 = QModel::new(0, 64);
+        self.model1 = QModel::new(64, 64);
+        self.model2 = QModel::new(128, 64);
+        self.model3 = QModel::new(192, 64);
+        self.model4 = QModel::new(0, i.min(24));
+        self.model5 = QModel::new(0, i.min(36));
+        self.model6 = QModel::new(0, i);
+        self.model6len = QModel::new(0, 27);
+        self.model7 = QModel::new(0, 7);
+        self.h = 0xFFFF;
+        self.l = 0;
+        self.underflow_bits = 0;
+    }
+
+    fn compress_frame(&mut self, data: &[u8]) {
+        let mut pos = 0usize;
+        while pos < data.len() {
+            let (match_length, match_offset) = self.find_match(data, pos);
+            if match_length >= Q_MIN_MATCH {
+                self.encode_match(match_length, match_offset);
+                pos += match_length;
+            } else {
+                self.encode_literal(data[pos]);
+                pos += 1;
+            }
+        }
+        self.finish_arithmetic_coding();
+    }
+
+    fn finish_arithmetic_coding(&mut self) {
+        if self.underflow_bits > 0 {
+            let bit = if self.l & 0x4000 != 0 { 1 } else { 0 };
+            self.writer.write_bits_msb(bit, 1);
+            for _ in 0..self.underflow_bits {
+                self.writer.write_bits_msb(bit ^ 1, 1);
+            }
+            self.underflow_bits = 0;
+        }
+    }
+
+    fn find_match(&self, data: &[u8], pos: usize) -> (usize, usize) {
+        if pos < Q_MIN_MATCH {
+            return (0, 0);
+        }
+        let mut best_length = 0usize;
+        let mut best_offset = 0usize;
+        let max_offset = pos.min(self.window_size);
+        for offset in 1..=max_offset {
+            let match_pos = pos - offset;
+            let mut length = 0usize;
+            while length < Q_MAX_MATCH
+                && pos + length < data.len()
+                && data[match_pos + length] == data[pos + length]
+            {
+                length += 1;
+            }
+            if length > best_length {
+                best_length = length;
+                best_offset = offset;
+            }
+        }
+        (best_length, best_offset)
+    }
+
+    fn encode_literal(&mut self, byte: u8) {
+        let selector = usize::from(byte >> 6);
+        self.encode_symbol(8, selector);
+        self.encode_symbol(selector, usize::from(byte));
+    }
+
+    fn encode_match(&mut self, length: usize, offset: usize) {
+        if length == 3 {
+            self.encode_symbol(8, 4);
+            self.encode_position(4, offset);
+        } else if length == 4 {
+            self.encode_symbol(8, 5);
+            self.encode_position(5, offset);
+        } else {
+            self.encode_symbol(8, 6);
+            self.encode_length(length - 5);
+            self.encode_position(6, offset);
+        }
+    }
+
+    fn encode_position(&mut self, model: usize, offset: usize) {
+        let slot = find_position_slot_linear(offset - 1);
+        self.encode_symbol(model, slot);
+        let extra = Q_EXTRA_BITS[slot];
+        if extra > 0 {
+            let value = (offset - 1 - Q_POSITION_BASE[slot]) as u32;
+            self.writer.write_bits_msb(value, extra as u32);
+        }
+    }
+
+    fn encode_length(&mut self, length: usize) {
+        let slot = find_length_slot_linear(length);
+        self.encode_symbol(7, slot);
+        let extra = Q_LENGTH_EXTRA[slot];
+        if extra > 0 {
+            let value = (length - Q_LENGTH_BASE[slot]) as u32;
+            self.writer.write_bits_msb(value, extra as u32);
+        }
+    }
+
+    // Model indices: 0..=3 literal models, 4..=6 match position models,
+    // 7 = match length model (model6len), 8 = selector model (model7).
+    fn encode_symbol(&mut self, model_index: usize, sym: usize) {
+        let h = self.h;
+        let l = self.l;
+        let model = match model_index {
+            0 => &mut self.model0,
+            1 => &mut self.model1,
+            2 => &mut self.model2,
+            3 => &mut self.model3,
+            4 => &mut self.model4,
+            5 => &mut self.model5,
+            6 => &mut self.model6,
+            7 => &mut self.model6len,
+            _ => &mut self.model7,
+        };
+        let mut i = 0usize;
+        while i < model.entries && model.syms[i].sym != sym {
+            i += 1;
+        }
+        assert!(i < model.entries, "symbol {sym} not found in model");
+        let symf = model.syms[0].cumfreq;
+        let range = ((h - l) & 0xFFFF) + 1;
+        let new_h = l + ((model.syms[i].cumfreq * range) / symf) - 1;
+        let new_l = l + ((model.syms[i + 1].cumfreq * range) / symf);
+        for j in 0..=i {
+            model.syms[j].cumfreq += 8;
+        }
+        if model.syms[0].cumfreq > 3800 {
+            update_model(model);
+        }
+        self.h = new_h;
+        self.l = new_l;
+        self.normalize_range();
+    }
+
+    fn normalize_range(&mut self) {
+        loop {
+            if (self.l & 0x8000) == (self.h & 0x8000) {
+                let bit = ((self.l >> 15) & 1) as u32;
+                self.writer.write_bits_msb(bit, 1);
+                for _ in 0..self.underflow_bits {
+                    self.writer.write_bits_msb(bit ^ 1, 1);
+                }
+                self.underflow_bits = 0;
+            } else {
+                if !(self.l & 0x4000 != 0 && self.h & 0x4000 == 0) {
+                    break;
+                }
+                self.underflow_bits += 1;
+                self.l &= 0x3FFF;
+                self.h |= 0x4000;
+            }
+            self.l = (self.l << 1) & 0xFFFF;
+            self.h = ((self.h << 1) | 1) & 0xFFFF;
+        }
+    }
+}
+
+fn find_position_slot_linear(offset: usize) -> usize {
+    for (i, base) in Q_POSITION_BASE.iter().enumerate() {
+        if offset < base + (1 << Q_EXTRA_BITS[i]) {
+            return i;
+        }
+    }
+    Q_POSITION_BASE.len() - 1
+}
+
+fn find_length_slot_linear(length: usize) -> usize {
+    for (i, base) in Q_LENGTH_BASE.iter().enumerate() {
+        if length < base + (1 << Q_LENGTH_EXTRA[i]) {
+            return i;
+        }
+    }
+    Q_LENGTH_BASE.len() - 1
+}
+
+fn update_model(model: &mut QModel) {
+    model.shiftsleft -= 1;
+    if model.shiftsleft > 0 {
+        for i in (0..model.entries).rev() {
+            model.syms[i].cumfreq >>= 1;
+            if model.syms[i].cumfreq <= model.syms[i + 1].cumfreq {
+                model.syms[i].cumfreq = model.syms[i + 1].cumfreq + 1;
+            }
+        }
+    } else {
+        model.shiftsleft = 50;
+        for i in 0..model.entries {
+            model.syms[i].cumfreq -= model.syms[i + 1].cumfreq;
+            model.syms[i].cumfreq += 1;
+            model.syms[i].cumfreq >>= 1;
+        }
+        for i in 0..model.entries.saturating_sub(1) {
+            for j in (i + 1)..model.entries {
+                if model.syms[i].cumfreq < model.syms[j].cumfreq {
+                    model.syms.swap(i, j);
+                }
+            }
+        }
+        for i in (0..model.entries).rev() {
+            model.syms[i].cumfreq += model.syms[i + 1].cumfreq;
+        }
+    }
+}
