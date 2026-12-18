@@ -42,12 +42,24 @@ const SIGNATURES: &[(usize, &[u8], Format)] = &[
 
 /// Detect the format of `data` (at least 8 bytes are consulted).
 pub fn detect_bytes(data: &[u8]) -> Option<Format> {
-    SIGNATURES
+    if let Some(found) = SIGNATURES
         .iter()
         .find(|(offset, magic, _)| {
             data.len() >= offset + magic.len() && &data[*offset..offset + magic.len()] == *magic
         })
         .map(|(_, _, format)| *format)
+    {
+        return Some(found);
+    }
+    // OAB has no text magic: its header is two little-endian version words
+    // (major 3, minor 1 for full files or 2 for incremental patches).
+    if data.len() >= 8
+        && data[0..4] == [3, 0, 0, 0]
+        && (data[4..8] == [1, 0, 0, 0] || data[4..8] == [2, 0, 0, 0])
+    {
+        return Some(Format::Oab);
+    }
+    None
 }
 
 /// Detect the format of a file on disk.
@@ -60,4 +72,31 @@ pub fn detect_path(path: impl AsRef<std::path::Path>) -> Result<Format> {
             .map(|b| format!("{b:x?}"))
             .unwrap_or_else(|| "empty".to_string()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_major_formats() {
+        assert_eq!(detect_bytes(b"MSCF\0\0\0\0rest"), Some(Format::Cab));
+        assert_eq!(detect_bytes(b"ITSF\0\0\0\0rest"), Some(Format::Chm));
+        assert_eq!(detect_bytes(b"ITOLITLSrest"), Some(Format::Lit));
+        assert_eq!(detect_bytes(b"ISc(rest"), Some(Format::InstallShield));
+        assert_eq!(detect_bytes(b"KWAJrest"), Some(Format::Kwaj));
+        assert_eq!(detect_bytes(b"SZDDrest"), Some(Format::Szdd));
+        assert_eq!(detect_bytes(b"\x88\xF0\x27\x00rest"), Some(Format::Szdd));
+        assert_eq!(detect_bytes(b"?_rest"), Some(Format::Hlp));
+        assert_eq!(detect_bytes(b"LNrest"), Some(Format::Hlp));
+        assert_eq!(detect_bytes(b"xxxx"), None);
+    }
+
+    #[test]
+    fn detects_oab_version_headers() {
+        assert_eq!(detect_bytes(&[3, 0, 0, 0, 1, 0, 0, 0]), Some(Format::Oab));
+        assert_eq!(detect_bytes(&[3, 0, 0, 0, 2, 0, 0, 0]), Some(Format::Oab));
+        assert_eq!(detect_bytes(&[3, 0, 0, 0, 9, 0, 0, 0]), None);
+        assert_eq!(detect_bytes(&[3, 0, 0, 0, 1, 0, 0]), None);
+    }
 }

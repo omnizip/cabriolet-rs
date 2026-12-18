@@ -26,7 +26,7 @@ fn check_fixture(file: &str, expected: &[(&str, usize, &str)]) {
     assert_eq!(chm.version, 3);
     assert_eq!(chm.chunk_size, 4096);
     assert_eq!(chm.num_chunks, 1);
-    assert_eq!(chm.system_files.len(), 4);
+    assert_eq!(chm.system_files.len(), 6);
 
     let entries = chm.extract_all().expect("extract all");
     let mut actual: HashMap<String, (usize, String)> = HashMap::new();
