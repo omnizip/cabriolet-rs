@@ -1790,10 +1790,9 @@ fn inflate_mszip(
         blocks.push(block);
     }
     let refs: Vec<&[u8]> = blocks.iter().map(Vec::as_slice).collect();
-    let decoded = crate::cab::mszip::decode_folder(&refs)?;
-    let take =
-        usize::try_from(file.expanded_size).map_or(decoded.len(), |size| size.min(decoded.len()));
-    sink.write(&decoded[..take]);
+    let limit = usize::try_from(file.expanded_size).unwrap_or(usize::MAX);
+    let decoded = crate::cab::mszip::decode_folder_limited(&refs, limit)?;
+    sink.write(&decoded);
     Ok(())
 }
 
