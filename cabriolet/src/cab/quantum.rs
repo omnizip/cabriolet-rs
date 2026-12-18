@@ -703,8 +703,8 @@ impl QuantumEncoder {
         let range = ((h - l) & 0xFFFF) + 1;
         let new_h = l + ((model.syms[i].cumfreq * range) / symf) - 1;
         let new_l = l + ((model.syms[i + 1].cumfreq * range) / symf);
-        for j in 0..=i {
-            model.syms[j].cumfreq += 8;
+        for entry in model.syms.iter_mut().take(i + 1) {
+            entry.cumfreq += 8;
         }
         if model.syms[0].cumfreq > 3800 {
             update_model(model);
