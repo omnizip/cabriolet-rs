@@ -227,7 +227,7 @@ pub fn extract(data: &[u8], header: &KwajHeader) -> Result<Vec<u8>> {
     match header.comp_type {
         comp::NONE => Ok(payload.to_vec()),
         comp::XOR => Ok(payload.iter().map(|b| b ^ 0xFF).collect()),
-        comp::SZDD => lzss::decompress(payload, LzssMode::QBasic, None),
+        comp::SZDD => lzss::decompress(payload, LzssMode::Expand, None),
         comp::LZH => Err(Error::UnsupportedMethod {
             method: "KWAJ LZH",
             code: comp::LZH,
@@ -386,7 +386,7 @@ pub fn compress(data: &[u8], options: &KwajOptions) -> Result<Vec<u8>> {
     match options.compression {
         KwajCompression::None => out.extend_from_slice(data),
         KwajCompression::Xor => out.extend(data.iter().map(|b| b ^ 0xFF)),
-        KwajCompression::Szdd => out.extend_from_slice(&lzss::compress(data, LzssMode::QBasic)),
+        KwajCompression::Szdd => out.extend_from_slice(&lzss::compress(data, LzssMode::Expand)),
     }
     Ok(out)
 }
