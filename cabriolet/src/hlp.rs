@@ -6,6 +6,8 @@
 //! byte ranges. QuickHelp databases carry a topic offset table, context
 //! strings/map, keywords, and an optional Huffman tree.
 
+pub mod writer;
+
 use crate::error::{Error, Result};
 
 /// HLP container variant.
@@ -640,6 +642,103 @@ pub fn zeck_lz77_decompress(input: &[u8], output_size: usize) -> Result<Vec<u8>>
         }
     }
     Ok(out)
+}
+
+/// Compress data with the WinHelp Zeck LZ77 variant, matching the Ruby
+/// `HLP::WinHelp::ZeckLZ77#compress` reference byte for byte.
+///
+/// The encoder keeps a 4 KiB sliding window, scans offsets from the most
+/// recent byte outward and takes the nearest longest match of 3..=271
+/// bytes. Matches of up to 18 bytes take two bytes; longer matches take
+/// three (the extra length byte is `length - 19`).
+#[must_use]
+pub fn zeck_lz77_compress(input: &[u8]) -> Vec<u8> {
+    use std::collections::VecDeque;
+    const MIN_MATCH: usize = 3;
+    const MAX_SHORT_MATCH: usize = 18;
+
+    let mut output = Vec::new();
+    let mut window: VecDeque<u8> = VecDeque::new();
+    let mut pos = 0usize;
+
+    while pos < input.len() {
+        let mut flag = 0u8;
+        let mut tokens: Vec<Vec<u8>> = Vec::new();
+        for bit in 0..8u8 {
+            if pos >= input.len() {
+                break;
+            }
+            if let Some((offset, length)) = zeck_find_match(input, pos, &window) {
+                flag |= 1u8 << bit;
+                let encoded_length = length - MIN_MATCH;
+                let high = ((offset >> 4) & 0xF0) as u8;
+                let low = (offset & 0xFF) as u8;
+                if length <= MAX_SHORT_MATCH {
+                    tokens.push(vec![high | (encoded_length as u8 & 0x0F), low]);
+                } else {
+                    tokens.push(vec![high | 0x0F, low, (length - 19) as u8]);
+                }
+                for _ in 0..length {
+                    zeck_add_to_window(&mut window, input[pos]);
+                    pos += 1;
+                }
+            } else {
+                let byte = input[pos];
+                tokens.push(vec![byte]);
+                zeck_add_to_window(&mut window, byte);
+                pos += 1;
+            }
+        }
+        output.push(flag);
+        for token in tokens {
+            output.extend_from_slice(&token);
+        }
+    }
+    output
+}
+
+fn zeck_add_to_window(window: &mut std::collections::VecDeque<u8>, byte: u8) {
+    const WINDOW_SIZE: usize = 4096;
+    window.push_back(byte);
+    if window.len() > WINDOW_SIZE {
+        window.pop_front();
+    }
+}
+
+fn zeck_find_match(
+    input: &[u8],
+    pos: usize,
+    window: &std::collections::VecDeque<u8>,
+) -> Option<(usize, usize)> {
+    const WINDOW_SIZE: usize = 4096;
+    const MIN_MATCH: usize = 3;
+    const MAX_LONG_MATCH: usize = 271;
+    if window.is_empty() {
+        return None;
+    }
+    let window_size = window.len();
+    let max_offset = window_size.min(WINDOW_SIZE);
+    let mut best: Option<(usize, usize)> = None;
+    let mut best_length = 0usize;
+    for offset in 1..=max_offset {
+        let window_pos = window_size - offset;
+        let mut match_length = 0usize;
+        while match_length < MAX_LONG_MATCH
+            && pos + match_length < input.len()
+            && window_pos + match_length < window_size
+            && window[window_pos + match_length] == input[pos + match_length]
+        {
+            match_length += 1;
+        }
+        if match_length >= MIN_MATCH && match_length > best_length {
+            best_length = match_length;
+            best = Some((offset, match_length));
+            if best_length == MAX_LONG_MATCH {
+                break;
+            }
+        }
+    }
+    best
 }
 
 // ---------------------------------------------------------------------------
