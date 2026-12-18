@@ -20,13 +20,27 @@ pub struct Cabinet {
     pub set_id: u16,
     /// `cabinetIndex`: index within the set.
     pub cabinet_index: u16,
+    /// `CFHEADER.flags` (reserve-present, prev/next cabinet bits).
+    pub flags: u16,
+    /// Header reserve bytes skipped after the reserve block sizes.
+    pub header_resv: u16,
+    /// Bytes reserved per CFFOLDER record.
+    pub folder_resv: u16,
+    /// Extra bytes between each CFDATA size field and its payload
+    /// (header-level `dataReserve`).
+    pub data_resv: u16,
+    /// Previous cabinet name (`PREV_CABINET` flag).
+    pub prev_name: Option<String>,
+    /// Previous cabinet info string.
+    pub prev_info: Option<String>,
+    /// Next cabinet name (`NEXT_CABINET` flag).
+    pub next_name: Option<String>,
+    /// Next cabinet info string.
+    pub next_info: Option<String>,
     /// Folder records in declaration order.
     pub folders: Vec<Folder>,
     /// File records in declaration order.
     pub files: Vec<File>,
-    /// Extra bytes between each CFDATA size field and its payload
-    /// (header-level `dataReserve`).
-    pub data_resv: u16,
     /// Raw bytes of the cabinet (all parsing and extraction read from here).
     pub data: Vec<u8>,
 }
@@ -34,6 +48,18 @@ pub struct Cabinet {
 impl Cabinet {
     /// Parse a cabinet from its bytes.
     pub fn parse(data: Vec<u8>) -> Result<Self> {
+        Self::parse_inner(data, false)
+    }
+
+    /// Parse a cabinet in salvage mode: file records with bad names or
+    /// folder indices are skipped instead of failing the parse (Ruby
+    /// `parse_handle(..., salvage: true)`). A cabinet with no valid files
+    /// left is still an error.
+    pub fn parse_salvage(data: Vec<u8>) -> Result<Self> {
+        Self::parse_inner(data, true)
+    }
+
+    fn parse_inner(data: Vec<u8>, salvage: bool) -> Result<Self> {
         if data.len() < structures::CFHEADER_SIZE {
             return Err(Error::UnexpectedEof { what: "CFHEADER" });
         }
@@ -84,6 +110,7 @@ impl Cabinet {
         }
 
         let mut offset = structures::CFHEADER_SIZE;
+        let mut header_resv: u16 = 0;
         let mut folder_resv: u16 = 0;
         let mut data_resv: u16 = 0;
         if header_flags & structures::flags::RESERVE_PRESENT != 0 {
@@ -92,23 +119,27 @@ impl Cabinet {
                     what: "CFHEADER reserve block",
                 });
             }
-            let header_resv = u16le(offset)? as usize;
+            header_resv = u16le(offset)?;
             // Ruby reads the folder/data reserves as single bytes (the
             // spec's u16 data-reserve is truncated to one byte there).
             folder_resv = u16::from(data[offset + 2]);
             data_resv = u16::from(data[offset + 3]);
-            offset += 4 + header_resv;
+            offset += 4 + usize::from(header_resv);
         }
 
         // Linked-cabinet names, when the flags say they are present: the
         // first string of each pair must be non-empty.
+        let mut prev_name = None;
+        let mut prev_info = None;
+        let mut next_name = None;
+        let mut next_info = None;
         if header_flags & structures::flags::PREV_CABINET != 0 {
-            let _ = Self::read_string(&data, &mut offset, false)?;
-            let _ = Self::read_string(&data, &mut offset, true)?;
+            prev_name = Some(Self::read_string(&data, &mut offset, false)?);
+            prev_info = Some(Self::read_string(&data, &mut offset, true)?);
         }
         if header_flags & structures::flags::NEXT_CABINET != 0 {
-            let _ = Self::read_string(&data, &mut offset, false)?;
-            let _ = Self::read_string(&data, &mut offset, true)?;
+            next_name = Some(Self::read_string(&data, &mut offset, false)?);
+            next_info = Some(Self::read_string(&data, &mut offset, true)?);
         }
 
         // Folder records: CFFOLDER (8 bytes) + per-folder reserve bytes.
@@ -140,6 +171,9 @@ impl Cabinet {
         let mut file_record = folder_record;
         for _ in 0..files_count {
             if file_record + structures::CFFILE_SIZE > data.len() {
+                if salvage {
+                    break;
+                }
                 return Err(Error::UnexpectedEof {
                     what: "CFFILE record",
                 });
@@ -152,16 +186,21 @@ impl Cabinet {
             let attributes = u16le(file_record + 14)?;
 
             let name_start = file_record + structures::CFFILE_SIZE;
-            let name_len =
-                data[name_start..]
-                    .iter()
-                    .position(|&b| b == 0)
-                    .ok_or(Error::UnexpectedEof {
-                        what: "CFFILE name",
-                    })?;
+            let Some(name_len) = data[name_start..].iter().position(|&b| b == 0) else {
+                if salvage {
+                    break;
+                }
+                return Err(Error::UnexpectedEof {
+                    what: "CFFILE name",
+                });
+            };
             // The Ruby parser rejects zero-length names at parse time
             // ("Cannot read string"); a violation fixture exercises it.
             if name_len == 0 {
+                if salvage {
+                    file_record = name_start + 1;
+                    continue;
+                }
                 return Err(Error::InvalidField {
                     field: "CFFILE name length",
                     value: 0,
@@ -169,7 +208,17 @@ impl Cabinet {
             }
             let name =
                 String::from_utf8_lossy(&data[name_start..name_start + name_len]).into_owned();
-            let folder = Self::resolve_folder_index(folder_index, folders.len())?;
+            let next_record = name_start + name_len + 1;
+            let folder = match Self::resolve_folder_index(folder_index, folders.len()) {
+                Ok(folder) => folder,
+                Err(error) => {
+                    if salvage {
+                        file_record = next_record;
+                        continue;
+                    }
+                    return Err(error);
+                }
+            };
             files.push(File {
                 size,
                 folder_offset,
@@ -180,18 +229,47 @@ impl Cabinet {
                 attributes,
                 name,
             });
-            file_record = name_start + name_len + 1;
+            file_record = next_record;
+        }
+
+        if salvage && files.is_empty() {
+            return Err(Error::Parse("No valid files found in cabinet".to_string()));
         }
 
         Ok(Self {
             cabinet_size,
             set_id,
             cabinet_index,
+            flags: header_flags,
+            header_resv,
+            folder_resv,
+            data_resv,
+            prev_name,
+            prev_info,
+            next_name,
+            next_info,
             folders,
             files,
-            data_resv,
             data,
         })
+    }
+
+    /// Whether the header links a previous cabinet.
+    #[must_use]
+    pub fn has_prev_cabinet(&self) -> bool {
+        self.flags & structures::flags::PREV_CABINET != 0
+    }
+
+    /// Whether the header links a next cabinet.
+    #[must_use]
+    pub fn has_next_cabinet(&self) -> bool {
+        self.flags & structures::flags::NEXT_CABINET != 0
+    }
+
+    /// Whether the header declares reserve areas.
+    #[must_use]
+    pub fn has_reserve(&self) -> bool {
+        self.flags & structures::flags::RESERVE_PRESENT != 0
     }
 
     /// Ruby `link_file_to_folder`: continuation markers resolve to the
@@ -257,6 +335,16 @@ impl Cabinet {
     /// Decompress and return the full folder stream (all data blocks
     /// concatenated).
     pub fn folder_stream(&self, folder_index: usize) -> Result<Vec<u8>> {
+        self.folder_stream_with_salvage(folder_index, false)
+    }
+
+    /// Decode a folder stream in salvage mode: the LZX decoder tolerates
+    /// truncated or corrupt streams and returns what it could decode.
+    pub fn folder_stream_salvage(&self, folder_index: usize) -> Result<Vec<u8>> {
+        self.folder_stream_with_salvage(folder_index, true)
+    }
+
+    fn folder_stream_with_salvage(&self, folder_index: usize, salvage: bool) -> Result<Vec<u8>> {
         let folder = self.folders.get(folder_index).ok_or(Error::OutOfRange {
             kind: "folder",
             index: folder_index,
@@ -285,7 +373,7 @@ impl Cabinet {
                     window_bits,
                     0,
                     output_length,
-                    false,
+                    salvage,
                 )?;
                 decoder.decode_folder()
             }
@@ -400,6 +488,81 @@ impl Cabinet {
             })
     }
 
+    /// Extract one file using salvage-mode folder decoding.
+    pub fn extract_file_salvage(&self, index: usize) -> Result<Vec<u8>> {
+        let file = self.files.get(index).ok_or(Error::OutOfRange {
+            kind: "file",
+            index,
+            count: self.files.len(),
+        })?;
+        let stream = self.folder_stream_salvage(file.folder as usize)?;
+        let start = file.folder_offset as usize;
+        let end = start
+            .checked_add(file.size as usize)
+            .ok_or(Error::InvalidField {
+                field: "folder_offset + size",
+                value: file.size,
+            })?;
+        stream
+            .get(start..end)
+            .map(<[u8]>::to_vec)
+            .ok_or(Error::UnexpectedEof {
+                what: "file data inside folder stream",
+            })
+    }
+
+    /// Extract every file independently, keeping failures per file instead
+    /// of aborting the whole cabinet (Ruby `extract_all(..., salvage: true)`).
+    pub fn extract_all_salvage(&self) -> Vec<(usize, Result<Vec<u8>>)> {
+        let mut out: Vec<Option<Result<Vec<u8>>>> = (0..self.files.len()).map(|_| None).collect();
+        for (folder_index, _folder) in self.folders.iter().enumerate() {
+            let indices: Vec<usize> = self
+                .files
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| usize::from(f.folder) == folder_index)
+                .map(|(i, _)| i)
+                .collect();
+            if indices.is_empty() {
+                continue;
+            }
+            match self.folder_stream_salvage(folder_index) {
+                Ok(stream) => {
+                    for i in indices {
+                        let file = &self.files[i];
+                        let start = file.folder_offset as usize;
+                        let end = start.checked_add(file.size as usize);
+                        let result = end
+                            .and_then(|e| stream.get(start..e).map(<[u8]>::to_vec))
+                            .ok_or(Error::UnexpectedEof {
+                                what: "file data inside folder stream",
+                            });
+                        out[i] = Some(result);
+                    }
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    for i in indices {
+                        out[i] = Some(Err(Error::Parse(format!(
+                            "folder {folder_index}: {message}"
+                        ))));
+                    }
+                }
+            }
+        }
+        out.into_iter()
+            .enumerate()
+            .map(|(i, result)| {
+                (
+                    i,
+                    result.unwrap_or(Err(Error::UnexpectedEof {
+                        what: "file data inside folder stream",
+                    })),
+                )
+            })
+            .collect()
+    }
+
     /// Ruby `append`: link `next` onto the end of this cabinet.
     ///
     /// Ruby never populates the folder merge markers, so the merge is a
@@ -442,7 +605,21 @@ impl Cabinet {
         left.data.extend_from_slice(&right.data);
         left.folders.append(&mut right.folders);
         left.files.append(&mut right.files);
+        // The merged set spans from the left cabinet's predecessor to the
+        // right cabinet's successor; carry the trailing link metadata over.
+        if right.next_name.is_some() || right.has_next_cabinet() {
+            left.next_name = right.next_name;
+            left.next_info = right.next_info;
+            left.flags = (left.flags & !structures::flags::NEXT_CABINET)
+                | (right.flags & structures::flags::NEXT_CABINET);
+        }
         Ok(left)
+    }
+
+    /// Whether this cabinet and `other` declare the same cabinet-set ID.
+    #[must_use]
+    pub fn is_same_set(&self, other: &Cabinet) -> bool {
+        self.set_id == other.set_id
     }
 
     /// Ruby `search`: every embedded cabinet in `data`, in file order.

@@ -1,0 +1,32 @@
+[package]
+name = "cabriolet-fuzz"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/omnizip/cabriolet-rs"
+publish = false
+
+# Stand-alone workspace: the targets only build under cargo-fuzz's libfuzzer
+# pipeline, so this crate does not inherit the root workspace.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
+
+[[bin]]
+name = "cab_parse"
+path = "targets/cab_parse.rs"
+
+[[bin]]
+name = "formats_parse"
+path = "targets/formats_parse.rs"
+
+[dependencies]
+cabriolet = { path = "../cabriolet" }
+
+[target.'cfg(fuzzing)'.dependencies]
+libfuzzer-sys = "0.4"
