@@ -79,7 +79,7 @@ pub struct WasmCabinet {
     inner: Cabinet,
 }
 
-#[wasm_bindgen]
+#[wasm_bindgen(js_class = "Cabinet")]
 impl WasmCabinet {
     /// Parse a cabinet from its bytes.
     #[wasm_bindgen(constructor)]
@@ -195,7 +195,7 @@ pub struct WasmChm {
     inner: Chm,
 }
 
-#[wasm_bindgen]
+#[wasm_bindgen(js_class = "Chm")]
 impl WasmChm {
     /// Parse a CHM archive from its bytes.
     #[wasm_bindgen(constructor)]
@@ -265,7 +265,7 @@ pub struct WasmLit {
     inner: Lit,
 }
 
-#[wasm_bindgen]
+#[wasm_bindgen(js_class = "Lit")]
 impl WasmLit {
     /// Parse a LIT file from its bytes.
     #[wasm_bindgen(constructor)]
@@ -334,7 +334,7 @@ pub struct WasmHlp {
     inner: Hlp,
 }
 
-#[wasm_bindgen]
+#[wasm_bindgen(js_class = "Hlp")]
 impl WasmHlp {
     /// Parse an HLP file from its bytes.
     #[wasm_bindgen(constructor)]
@@ -438,7 +438,7 @@ pub struct WasmInstallShieldHeader {
     inner: InstallShieldCabinet,
 }
 
-#[wasm_bindgen]
+#[wasm_bindgen(js_class = "InstallShieldHeader")]
 impl WasmInstallShieldHeader {
     /// Parse header bytes (the header file, not a volume).
     #[wasm_bindgen(constructor)]

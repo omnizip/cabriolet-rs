@@ -1,50 +1,92 @@
 name: PyPI
 
-# Publish the maturin wheels to PyPI via trusted publishing (OIDC).
-# Owner-gated twice over: dispatch-only, and the trusted publisher must
-# be configured for the package on pypi.org (the rubygems doctrine).
+# Publishes the wheels built by wheels.yml to PyPI from a single Linux
+# job. pypa/gh-action-pypi-publish only runs on Linux — the previous
+# per-runner matrix ran it on macOS/Windows too, leaving only the
+# ubuntu x86_64 wheel published. Owner-gated via workflow_dispatch;
+# the PYPI_TOKEN repository secret is the credential.
+#
+# The audit job is the honesty leg: it installs the PUBLISHED release
+# from PyPI (never the local tree) on every platform with
+# --only-binary so an sdist build can never satisfy it, checks the
+# version against pyproject.toml, and smokes the installed package.
 
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  build-and-publish:
+  wheels:
+    uses: ./.github/workflows/wheels.yml
+
+  publish:
+    needs: wheels
+    # The best-effort cross legs (continue-on-error) can mark the
+    # wheels call failed at the workflow_call boundary; publish still
+    # proceeds with the wheels that built and the audit stays the
+    # honesty leg.
+    if: ${{ !cancelled() && needs.wheels.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
+      - name: List the wheels to publish
+        run: ls -l dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          password: ${{ secrets.PYPI_TOKEN }}
+          skip-existing: true
+
+  audit:
+    needs: publish
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-          - os: macos-15
-            target: aarch64-apple-darwin
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-          - os: windows-2025
-            target: x86_64-pc-windows-msvc
+        os: [ubuntu-latest, macos-15, windows-2025]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - uses: PyO3/maturin-action@v1
-        with:
-          target: ${{ matrix.target }}
-          working-directory: cabriolet-py
-          args: --release --out ../dist --find-interpreter
-          manylinux: auto
-          sccache: true
-      - uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: dist/
-          skip-existing: true
-          # The API token takes precedence over OIDC trusted publishing
-          # (the publisher is not configured on PyPI); without the
-          # secret the action still attempts trusted publishing.
-          password: ${{ secrets.PYPI_TOKEN }}
+      - name: Install the PUBLISHED release from PyPI
+        shell: bash
+        # The CDN can lag the upload by a few seconds; retry, do not
+        # fail on the first 404. --only-binary proves a precompiled
+        # wheel is what got installed (an sdist would be refused).
+        run: |
+          version=$(python -c "import pathlib, tomllib; print(tomllib.loads(pathlib.Path('cabriolet-py/pyproject.toml').read_text())['project']['version'])")
+          for attempt in $(seq 1 12); do
+            python -m pip install --upgrade --no-cache-dir --only-binary=cabriolet "cabriolet==$version" && break
+            echo "attempt $attempt: not visible yet; retrying"
+            sleep 15
+          done
+          python -m pip install --upgrade --no-cache-dir --only-binary=cabriolet "cabriolet==$version"
+      - name: The installed version is this commit's version
+        shell: bash
+        run: |
+          python - <<'PY'
+          import importlib.metadata as m
+          import pathlib
+          import tomllib
+
+          want = tomllib.loads(pathlib.Path("cabriolet-py/pyproject.toml").read_text())[
+              "project"
+          ]["version"]
+          got = m.version("cabriolet")
+          assert got == want, f"PyPI served {got}, this commit is {want}"
+          dist = m.distribution("cabriolet")
+          wheel_meta = dist.read_text("WHEEL")
+          assert wheel_meta is not None, "installed cabriolet has no WHEEL metadata"
+          print("audited cabriolet", got)
+          print(wheel_meta)
+          PY
+      - name: Smoke the published wheel
+        shell: bash
+        run: python scripts/wheel_smoke.py fixtures/simple_none.cab

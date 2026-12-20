@@ -1,34 +1,111 @@
 name: npm
 
-# wasm-bindgen → npm publish for the cabriolet-wasm crate.
-# Publishing is owner-gated: the workflow requires an NPM_TOKEN secret
-# and runs on dispatch only (the rubygems/PyPI doctrine).
+# Builds cabriolet-wasm with wasm-pack and publishes
+# @omnizip/cabriolet-wasm to npm via OIDC trusted publishing — no
+# NPM_TOKEN secret exists; Node 24 bundles npm >= 11.5.1 which
+# supports OIDC. Owner-gated via workflow_dispatch.
 
 on:
   workflow_dispatch:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   publish:
+    name: Build and publish @omnizip/cabriolet-wasm to npm
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: cabriolet-wasm
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - uses: jetli/wasm-pack-action@v0.4.0
-      - name: Build the wasm package
-        run: wasm-pack build --release --target web --scope omnizip
-      - name: Publish to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        working-directory: cabriolet-wasm/pkg
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install wasm-pack
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      # Generated npm payload lives OUTSIDE the crate dir so it can never
+      # leak into a `cargo publish` tarball; /wasm/ is gitignored.
+      - name: Build wasm-pack
+        run: wasm-pack build cabriolet-wasm --target web --scope omnizip --out-dir ../wasm --release
+
+      - name: Prepare npm package
         run: |
-          npm config set publish-config.access public
-          npm publish
+          cd wasm
+          node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            pkg.name = '@omnizip/cabriolet-wasm';
+            pkg.description = 'Microsoft CAB, CHM, HLP, LIT, KWAJ, SZDD, OAB and InstallShield readers — WebAssembly bindings';
+            pkg.repository = { type: 'git', url: 'https://github.com/omnizip/cabriolet-rs' };
+            pkg.keywords = ['cab', 'chm', 'hlp', 'lit', 'installshield', 'archive', 'compression', 'wasm', 'rust'];
+            pkg.license = 'MIT OR Apache-2.0';
+            pkg.files = ['cabriolet_wasm_bg.wasm', 'cabriolet_wasm_bg.wasm.d.ts', 'cabriolet_wasm.js', 'cabriolet_wasm.d.ts', 'README.md'];
+            delete pkg.main;
+            pkg.module = 'cabriolet_wasm.js';
+            pkg.types = 'cabriolet_wasm.d.ts';
+            pkg.exports = {
+              '.': { types: './cabriolet_wasm.d.ts', default: './cabriolet_wasm.js' },
+              './package.json': './package.json',
+            };
+            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2));
+          "
+          cat > README.md <<'EOF'
+          # @omnizip/cabriolet-wasm
+
+          Microsoft CAB, CHM, HLP, LIT, KWAJ, SZDD, OAB and InstallShield
+          readers — WebAssembly bindings for the cabriolet Rust engine.
+
+          ## Browser
+
+          ```js
+          import init, { Cabinet, Chm, Lit, Hlp, InstallShieldHeader, detect } from "@omnizip/cabriolet-wasm";
+          await init();
+          const cab = new Cabinet(bytes);
+          for (const f of cab.files()) console.log(f.name, f.size);
+          const content = cab.extract(0);
+          ```
+
+          ## Node
+
+          The default init fetches relative to the module, which Node's fetch
+          does not serve; read the bytes and hand them to `initSync`:
+
+          ```js
+          import { initSync, Cabinet } from "@omnizip/cabriolet-wasm";
+          import { readFileSync } from "node:fs";
+
+          initSync({ module: readFileSync("node_modules/@omnizip/cabriolet-wasm/cabriolet_wasm_bg.wasm") });
+          const cab = new Cabinet(readFileSync("example.cab"));
+          ```
+
+          ## API
+
+          - `detect(bytes)` — format name (`cab`, `chm`, `hlp`, `lit`, `kwaj`, `szdd`, `oab`, `install_shield`) or `undefined`
+          - `new Cabinet(bytes)`, `Cabinet.search(bytes)`
+          - `new Chm(bytes)`, `new Lit(bytes)`, `new Hlp(bytes)`, `new InstallShieldHeader(bytes)`
+          - `kwaj_extract`, `kwaj_compression`, `szdd_extract`, `szdd_format`, `oab_decompress_full`, `oab_decompress_incremental`
+
+          ## License
+
+          MIT OR Apache-2.0
+          EOF
+
+      - name: Publish to npm
+        run: cd wasm && npm publish --access public --provenance
+        env:
+          NODE_AUTH_TOKEN: "" # explicit: trusted publishing only, no token
