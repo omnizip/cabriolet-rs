@@ -1,9 +1,16 @@
 name: npm
 
-# Builds cabriolet-wasm with wasm-pack and publishes
-# @omnizip/cabriolet-wasm to npm via OIDC trusted publishing — no
-# NPM_TOKEN secret exists; Node 24 bundles npm >= 11.5.1 which
-# supports OIDC. Owner-gated via workflow_dispatch.
+# Builds the wasm-bindgen package and publishes @omnizip/cabriolet to npm
+# via OIDC trusted publishing (`id-token: write`; no token — Node 24
+# bundles npm >= 11.5.1 with OIDC support). Owner-gated via
+# workflow_dispatch. Build logic lives in scripts/build-npm-package.sh,
+# which is also the local bootstrap command for the first publish.
+#
+# Note: npm trusted publishing can only be configured once the package
+# exists — bootstrap the first version locally (see
+# scripts/build-npm-package.sh), then register the trusted publisher
+# (`npm trust github @omnizip/cabriolet --repo omnizip/cabriolet-rs
+# --file npm.yml --allow-publish`).
 
 on:
   workflow_dispatch:
@@ -14,7 +21,7 @@ permissions:
 
 jobs:
   publish:
-    name: Build and publish @omnizip/cabriolet-wasm to npm
+    name: Build and publish @omnizip/cabriolet to npm
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,76 +47,10 @@ jobs:
 
       # Generated npm payload lives OUTSIDE the crate dir so it can never
       # leak into a `cargo publish` tarball; /wasm/ is gitignored.
-      - name: Build wasm-pack
-        run: wasm-pack build cabriolet-wasm --target web --scope omnizip --out-dir ../wasm --release
-
-      - name: Prepare npm package
-        run: |
-          cd wasm
-          node -e "
-            const fs = require('fs');
-            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-            pkg.name = '@omnizip/cabriolet-wasm';
-            pkg.description = 'Microsoft CAB, CHM, HLP, LIT, KWAJ, SZDD, OAB and InstallShield readers — WebAssembly bindings';
-            pkg.repository = { type: 'git', url: 'https://github.com/omnizip/cabriolet-rs' };
-            pkg.keywords = ['cab', 'chm', 'hlp', 'lit', 'installshield', 'archive', 'compression', 'wasm', 'rust'];
-            pkg.license = 'MIT OR Apache-2.0';
-            pkg.files = ['cabriolet_wasm_bg.wasm', 'cabriolet_wasm_bg.wasm.d.ts', 'cabriolet_wasm.js', 'cabriolet_wasm.d.ts', 'README.md'];
-            delete pkg.main;
-            pkg.module = 'cabriolet_wasm.js';
-            pkg.types = 'cabriolet_wasm.d.ts';
-            pkg.exports = {
-              '.': { types: './cabriolet_wasm.d.ts', default: './cabriolet_wasm.js' },
-              './package.json': './package.json',
-            };
-            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2));
-          "
-          cat > README.md <<'EOF'
-          # @omnizip/cabriolet-wasm
-
-          Microsoft CAB, CHM, HLP, LIT, KWAJ, SZDD, OAB and InstallShield
-          readers — WebAssembly bindings for the cabriolet Rust engine.
-
-          ## Browser
-
-          ```js
-          import init, { Cabinet, Chm, Lit, Hlp, InstallShieldHeader, detect } from "@omnizip/cabriolet-wasm";
-          await init();
-          const cab = new Cabinet(bytes);
-          for (const f of cab.files()) console.log(f.name, f.size);
-          const content = cab.extract(0);
-          ```
-
-          ## Node
-
-          The default init fetches relative to the module, which Node's fetch
-          does not serve; read the bytes and hand them to `initSync`:
-
-          ```js
-          import { initSync, Cabinet } from "@omnizip/cabriolet-wasm";
-          import { readFileSync } from "node:fs";
-
-          initSync({ module: readFileSync("node_modules/@omnizip/cabriolet-wasm/cabriolet_wasm_bg.wasm") });
-          const cab = new Cabinet(readFileSync("example.cab"));
-          ```
-
-          ## API
-
-          - `detect(bytes)` — format name (`cab`, `chm`, `hlp`, `lit`, `kwaj`, `szdd`, `oab`, `install_shield`) or `undefined`
-          - `new Cabinet(bytes)`, `Cabinet.search(bytes)`
-          - `new Chm(bytes)`, `new Lit(bytes)`, `new Hlp(bytes)`, `new InstallShieldHeader(bytes)`
-          - `kwaj_extract`, `kwaj_compression`, `szdd_extract`, `szdd_format`, `oab_decompress_full`, `oab_decompress_incremental`
-
-          ## License
-
-          MIT OR Apache-2.0
-          EOF
+      - name: Build npm package
+        run: bash scripts/build-npm-package.sh
 
       - name: Publish to npm
         run: cd wasm && npm publish --access public --provenance
         env:
-          # Optional bootstrap token: an NPM_TOKEN secret (publish scope
-          # for @omnizip) lets the first publish create the package; once
-          # trusted publishing is configured on npmjs.com the secret can
-          # be removed and OIDC (empty token) takes over.
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: "" # explicit: trusted publishing only, no token

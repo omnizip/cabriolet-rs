@@ -1,7 +1,7 @@
 //! wasm-bindgen binding: the cabriolet readers for JS/TS.
 //!
 //! ```js
-//! import init, { Cabinet, Chm, Lit, Hlp, InstallShieldHeader, detect } from "cabriolet-wasm";
+//! import init, { Cabinet, Chm, Lit, Hlp, InstallShieldHeader, detect } from "@omnizip/cabriolet";
 //! await init();
 //! const cab = Cabinet.parse(bytes);
 //! for (const f of cab.files()) console.log(f.name, f.size);
