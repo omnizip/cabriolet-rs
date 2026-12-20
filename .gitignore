@@ -1,4 +1,6 @@
 /target
+/dist/
+/wasm/
 Cargo.lock.bak
 *.rs.bk
 scripts/cabriolet_ruby.*

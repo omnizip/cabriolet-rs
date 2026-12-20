@@ -1,8 +1,20 @@
 name: Wheels
 
-# maturin-built abi3 wheels for the supported platforms, uploaded as
-# workflow artifacts. Publishing to PyPI stays a separate, owner-gated
-# step (trusted publishing), mirroring the ruby-native-gem doctrine.
+# Builds precompiled abi3 wheels for every supported platform and uploads
+# them as workflow artifacts. PUBLISHING to PyPI is the separate,
+# owner-gated pypi.yml workflow, which calls this one and pushes the
+# merged artifacts in a single Linux job.
+#
+# Mirrors parsanol-python's wheels.yml layout, built with
+# PyO3/maturin-action (abi3 wheels selected by pyproject.toml's
+# pyo3/abi3-py310 feature => one cp310-abi3 wheel per platform).
+#
+# Native legs: glibc + musl Linux x86_64/aarch64, macOS arm64/x86_64,
+# Windows amd64/arm64. The musl legs use the default rust-cross musl
+# images, which carry no CPython — maturin's abi3 placeholder
+# interpreter emits the musllinux wheel without one, and the smoke runs
+# inside an alpine container. The cross legs (armv7/ppc64le/s390x/
+# riscv64) are best-effort and never block the workflow.
 
 on:
   workflow_dispatch:
@@ -12,13 +24,14 @@ on:
       - 'cabriolet-py/pyproject.toml'
       - 'cabriolet-py/src/**'
       - 'cabriolet-py/python/**'
+      - 'scripts/wheel_smoke.py'
       - '.github/workflows/wheels.yml'
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  build-native:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -26,16 +39,104 @@ jobs:
         include:
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
+            manylinux: auto
+            args: --release --out ../dist --find-interpreter
+            dist: manylinux-x86_64
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-musl
+            manylinux: musllinux_1_2
+            args: --release --out ../dist
+            dist: musllinux-x86_64
+            musl: true
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+            manylinux: auto
+            args: --release --out ../dist --find-interpreter
+            dist: manylinux-aarch64
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            manylinux: musllinux_1_2
+            args: --release --out ../dist
+            dist: musllinux-aarch64
+            musl: true
           - os: macos-15
             target: aarch64-apple-darwin
+            args: --release --out ../dist --find-interpreter
+            dist: macos-arm64
           - os: macos-15-intel
             target: x86_64-apple-darwin
+            args: --release --out ../dist --find-interpreter
+            dist: macos-x86_64
           - os: windows-2025
             target: x86_64-pc-windows-msvc
+            args: --release --out ../dist --find-interpreter
+            dist: win-amd64
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            args: --release --out ../dist --find-interpreter
+            dist: win-arm64
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          working-directory: cabriolet-py
+          args: ${{ matrix.args }}
+          manylinux: ${{ matrix.manylinux }}
+          sccache: true
+      - name: Smoke the built wheel
+        if: ${{ !matrix.musl }}
+        shell: bash
+        run: |
+          python -m pip install --force-reinstall dist/*.whl
+          python scripts/wheel_smoke.py fixtures/simple_none.cab
+      - name: Smoke the built wheel (musl container)
+        if: ${{ matrix.musl }}
+        shell: bash
+        # a musllinux wheel installs only on musl python — smoke it in
+        # an alpine container of the same architecture
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE":/io -w /io alpine:3.20 \
+            sh -c 'apk add -q --no-cache python3 py3-pip && pip3 install -q --break-system-packages /io/dist/*.whl && python3 /io/scripts/wheel_smoke.py /io/fixtures/simple_none.cab'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.dist }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  # -- best-effort cross legs -------------------------------------------
+  # cross images compile natively on the x86_64 runner; allow-fail so a
+  # toolchain hiccup on an exotic arch never blocks the native set.
+  build-cross:
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: armv7-unknown-linux-gnueabihf
+            manylinux: 2_17
+            dist: manylinux-armv7l
+          - target: powerpc64le-unknown-linux-gnu
+            manylinux: 2_28
+            dist: manylinux-ppc64le
+          - target: s390x-unknown-linux-gnu
+            manylinux: 2_28
+            dist: manylinux-s390x
+          - target: riscv64gc-unknown-linux-gnu
+            manylinux: 2_31
+            dist: manylinux-riscv64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -44,18 +145,10 @@ jobs:
           target: ${{ matrix.target }}
           working-directory: cabriolet-py
           args: --release --out ../dist --find-interpreter
-          manylinux: auto
+          manylinux: ${{ matrix.manylinux }}
           sccache: true
-      - name: Smoke the built wheel
-        shell: bash
-        run: |
-          python -m pip install --force-reinstall dist/*.whl
-          python - <<'PY'
-          import cabriolet
-          print("wheel smoke ok:", cabriolet.__name__)
-          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: wheels-${{ matrix.target }}
+          name: wheels-${{ matrix.dist }}
           path: dist/*.whl
           if-no-files-found: error
